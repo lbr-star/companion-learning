@@ -20,6 +20,7 @@ from .models import (
     EvaluationDimension,
     EvaluationExportLog,
     EvaluationResult,
+    EvaluationResultVersion,
     EvaluationReviewRequest,
     EvaluationSubmission,
 )
@@ -164,8 +165,17 @@ class EvaluationCycleDetailView(APIView):
         cycle = manageable_cycles(request.user).filter(pk=cycle_id).first()
         if not cycle:
             return error(request, 'not_found', '评价周期不存在或无权管理', status=404)
-        if cycle.status in {EvaluationCycle.Status.PUBLISHED, EvaluationCycle.Status.ARCHIVED}:
-            return error(request, 'cycle_locked', '已发布或归档的周期不能直接修改')
+        if cycle.status == EvaluationCycle.Status.ARCHIVED:
+            return error(request, 'cycle_locked', '已归档的周期不能修改')
+        if cycle.status == EvaluationCycle.Status.PUBLISHED:
+            if set(request.data.keys()) == {'status'} and request.data.get('status') == EvaluationCycle.Status.ARCHIVED:
+                cycle.status = EvaluationCycle.Status.ARCHIVED
+                cycle.save(update_fields=('status', 'updated_at'))
+                return success(
+                    request, EvaluationCycleSerializer(cycle, context={'request': request}).data,
+                    '评价周期已归档',
+                )
+            return error(request, 'cycle_locked', '已发布的周期不能直接修改，仅支持归档')
         allowed = {
             'title', 'starts_at', 'ends_at', 'required_peer_count', 'status',
             'teacher_weight', 'peer_weight', 'ai_weight', 'dimensions',
@@ -505,6 +515,7 @@ class EvaluationDashboardView(APIView):
                 'can_publish': completion['is_complete'],
                 'can_force_publish': teacher_done and not completion['is_complete'],
                 'is_published': bool(result and result.is_published),
+                'version': result.version if result else 0,
                 'is_forced_publish': bool(result and result.is_forced_publish),
                 'publish_reason': result.publish_reason if result else '',
                 'review_request': ({
@@ -780,6 +791,27 @@ class EvaluationResultListView(APIView):
             request, queryset, EvaluationResultSerializer, default_size=50,
             serializer_context={'request': request},
         )
+
+
+class EvaluationResultVersionListView(APIView):
+    def get(self, request, result_id):
+        result = visible_results(request.user).filter(pk=result_id).first()
+        if not result:
+            return error(request, 'not_found', '评价结果不存在或无权查看', status=404)
+        versions = EvaluationResultVersion.objects.filter(result=result).select_related(
+            'published_by',
+        ).order_by('-version')
+        data = [
+            {
+                'id': item.id,
+                'version': item.version,
+                'published_by_name': item.published_by.get_full_name() or item.published_by.get_username(),
+                'created_at': item.created_at.isoformat(),
+                'snapshot': item.snapshot,
+            }
+            for item in versions
+        ]
+        return success(request, data)
 
 
 class EvaluationReviewRequestView(APIView):

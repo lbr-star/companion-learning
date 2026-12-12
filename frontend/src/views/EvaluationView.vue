@@ -9,6 +9,7 @@ import {
   type EvaluationDashboard,
   type EvaluationDashboardRow,
   type EvaluationResult,
+  type EvaluationResultVersionItem,
   type TeacherBatchPlan,
 } from '../api/evaluation'
 import { learningApi, type Course } from '../api/learning'
@@ -30,6 +31,7 @@ const results = ref<EvaluationResult[]>([])
 const publishSelection = ref<number[]>([])
 const batchSelection = ref<number[]>([])
 const showCycleForm = ref(false)
+const editingCycleId = ref<number | null>(null)
 const showBatchForm = ref(false)
 const batchOverwrite = ref(false)
 const batchPreview = ref<TeacherBatchPlan | null>(null)
@@ -46,7 +48,36 @@ const teacherScores = reactive<Record<number, string>>({})
 const teacherComments = reactive<Record<number, string>>({})
 const teacherOverallComment = ref('')
 const aiAdjustReason = ref('')
+const aiCurrentSubmission = ref<CycleSubmission | null>(null)
+const peerInspectTarget = ref<EvaluationDashboardRow | null>(null)
+const peerInspectList = ref<CycleSubmission[]>([])
+const loadingPeerInspect = ref(false)
+const showVersionsPanel = ref(false)
+const versionsTitle = ref('')
+const versionItems = ref<EvaluationResultVersionItem[]>([])
+const loadingVersions = ref(false)
 const studentNumber = ref('')
+
+const METRIC_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: 'preview_progress', label: '预习进度' },
+  { key: 'preview_completion', label: '预习完成率' },
+  { key: 'homework_completion', label: '作业提交率' },
+  { key: 'homework_score', label: '作业得分' },
+  { key: 'practice_participation', label: '练习参与率' },
+  { key: 'practice_score', label: '练习得分' },
+  { key: 'progress', label: '练习进步度' },
+  { key: 'attendance_rate', label: '出勤率' },
+]
+const METRIC_LABELS: Record<string, string> = Object.fromEntries(
+  METRIC_OPTIONS.map((item) => [item.key, item.label]),
+)
+const DEFAULT_METRIC_BINDINGS: Record<string, string[]> = {
+  学习态度: ['preview_progress', 'attendance_rate', 'homework_completion'],
+  知识掌握: ['homework_score', 'practice_score'],
+  任务完成: ['preview_completion', 'homework_completion', 'practice_participation'],
+  课堂参与: ['attendance_rate', 'practice_participation'],
+  进步情况: ['progress'],
+}
 
 function localizedDate(value: string) {
   return new Date(value).toLocaleString(studentLocale.value, { hour12: false })
@@ -70,15 +101,22 @@ const peerOverallComment = ref('')
 const reviewReasons = reactive<Record<number, string>>({})
 
 const defaultDimensions = () => [
-  { name: '学习态度', description: '学习投入、出勤和主动完成情况', weight: '20.00', max_score: '100.00', is_active: true },
-  { name: '知识掌握', description: '作业与练习反映出的知识理解程度', weight: '25.00', max_score: '100.00', is_active: true },
-  { name: '任务完成', description: '预习、作业和练习的完成情况', weight: '25.00', max_score: '100.00', is_active: true },
-  { name: '课堂参与', description: '课堂出勤、练习参与和学习互动情况', weight: '15.00', max_score: '100.00', is_active: true },
-  { name: '进步情况', description: '本周期内学习表现的变化趋势', weight: '15.00', max_score: '100.00', is_active: true },
+  { name: '学习态度', description: '学习投入、出勤和主动完成情况', weight: '20.00', max_score: '100.00', is_active: true, metrics: [...DEFAULT_METRIC_BINDINGS.学习态度] },
+  { name: '知识掌握', description: '作业与练习反映出的知识理解程度', weight: '25.00', max_score: '100.00', is_active: true, metrics: [...DEFAULT_METRIC_BINDINGS.知识掌握] },
+  { name: '任务完成', description: '预习、作业和练习的完成情况', weight: '25.00', max_score: '100.00', is_active: true, metrics: [...DEFAULT_METRIC_BINDINGS.任务完成] },
+  { name: '课堂参与', description: '课堂出勤、练习参与和学习互动情况', weight: '15.00', max_score: '100.00', is_active: true, metrics: [...DEFAULT_METRIC_BINDINGS.课堂参与] },
+  { name: '进步情况', description: '本周期内学习表现的变化趋势', weight: '15.00', max_score: '100.00', is_active: true, metrics: [...DEFAULT_METRIC_BINDINGS.进步情况] },
 ]
 
 function localInputDate(offsetDays = 0) {
   const date = new Date(Date.now() + offsetDays * 86400000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function isoToLocalInput(iso: string) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return localInputDate()
   const pad = (value: number) => String(value).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
@@ -93,6 +131,10 @@ const cycleForm = reactive({
   teacher_weight: '40.00',
   peer_weight: '30.00',
   ai_weight: '30.00',
+  practice_score_policy: 'best' as 'best' | 'latest',
+  practice_daily_cap: 0,
+  attendance_late_weight: '1.00',
+  partial_credit_enabled: false,
   dimensions: defaultDimensions(),
 })
 
@@ -127,8 +169,65 @@ function courseChanged() {
 
 function addDimension() {
   cycleForm.dimensions.push({
-    name: '', description: '', weight: '0.00', max_score: '100.00', is_active: true,
+    name: '', description: '', weight: '0.00', max_score: '100.00', is_active: true, metrics: [],
   })
+}
+
+function toggleDimensionMetric(dimensionIndex: number, metricKey: string) {
+  const dim = cycleForm.dimensions[dimensionIndex]
+  if (!dim) return
+  const exists = dim.metrics.includes(metricKey)
+  dim.metrics = exists
+    ? dim.metrics.filter((item) => item !== metricKey)
+    : [...dim.metrics, metricKey]
+}
+
+function openCreateCycleForm() {
+  editingCycleId.value = null
+  cycleForm.course_id = courses.value[0]?.id ?? 0
+  courseChanged()
+  cycleForm.title = ''
+  cycleForm.starts_at = localInputDate()
+  cycleForm.ends_at = localInputDate(14)
+  cycleForm.required_peer_count = 3
+  cycleForm.teacher_weight = '40.00'
+  cycleForm.peer_weight = '30.00'
+  cycleForm.ai_weight = '30.00'
+  cycleForm.practice_score_policy = 'best'
+  cycleForm.practice_daily_cap = 0
+  cycleForm.attendance_late_weight = '1.00'
+  cycleForm.partial_credit_enabled = false
+  cycleForm.dimensions = defaultDimensions()
+  showCycleForm.value = true
+}
+
+function openEditCycleForm() {
+  if (!selectedCycle.value || selectedCycle.value.status !== 'draft') return
+  const c = selectedCycle.value
+  editingCycleId.value = c.id
+  cycleForm.course_id = c.course_id
+  cycleForm.learning_class_id = c.learning_class_id
+  cycleForm.title = c.title
+  cycleForm.starts_at = isoToLocalInput(c.starts_at)
+  cycleForm.ends_at = isoToLocalInput(c.ends_at)
+  cycleForm.required_peer_count = c.required_peer_count
+  cycleForm.teacher_weight = c.teacher_weight
+  cycleForm.peer_weight = c.peer_weight
+  cycleForm.ai_weight = c.ai_weight
+  cycleForm.practice_score_policy = c.practice_score_policy
+  cycleForm.practice_daily_cap = c.practice_daily_cap
+  cycleForm.attendance_late_weight = c.attendance_late_weight
+  cycleForm.partial_credit_enabled = Boolean(c.partial_credit_enabled)
+  cycleForm.dimensions = c.dimensions.map((dim) => ({
+    name: dim.name,
+    description: dim.description,
+    weight: dim.weight,
+    max_score: dim.max_score,
+    is_active: dim.is_active,
+    metrics: Object.keys(dim.metric_binding || {}),
+  }))
+  showCycleForm.value = true
+  window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function removeDimension(index: number) {
@@ -287,22 +386,57 @@ async function initialize() {
   }
 }
 
-async function createCycle() {
+async function saveCycle() {
   saving.value = true
   clearNotices()
+  const dimensionsPayload = cycleForm.dimensions.map((item) => {
+    const metricBinding: Record<string, string> = {}
+    item.metrics.forEach((metricKey) => { metricBinding[metricKey] = '1.00' })
+    return {
+      name: item.name,
+      description: item.description,
+      weight: item.weight,
+      max_score: item.max_score,
+      is_active: item.is_active,
+      metric_binding: metricBinding,
+    }
+  })
+  const basePayload = {
+    title: cycleForm.title,
+    starts_at: new Date(cycleForm.starts_at).toISOString(),
+    ends_at: new Date(cycleForm.ends_at).toISOString(),
+    required_peer_count: cycleForm.required_peer_count,
+    teacher_weight: cycleForm.teacher_weight,
+    peer_weight: cycleForm.peer_weight,
+    ai_weight: cycleForm.ai_weight,
+    practice_score_policy: cycleForm.practice_score_policy,
+    practice_daily_cap: cycleForm.practice_daily_cap,
+    attendance_late_weight: cycleForm.attendance_late_weight,
+    partial_credit_enabled: cycleForm.partial_credit_enabled,
+    dimensions: dimensionsPayload,
+  }
   try {
-    const created = await evaluationApi.createCycle({
-      ...cycleForm,
-      starts_at: new Date(cycleForm.starts_at).toISOString(),
-      ends_at: new Date(cycleForm.ends_at).toISOString(),
-      dimensions: cycleForm.dimensions.map((item) => ({ ...item })),
-    })
-    cycles.value.unshift(created)
-    selectedCycleId.value = created.id
-    cycleForm.title = ''
-    cycleForm.dimensions = defaultDimensions()
-    showCycleForm.value = false
-    message.value = '评价周期已创建，可确认设置后开放学生互评。'
+    if (editingCycleId.value) {
+      const updated = await evaluationApi.updateCycle(editingCycleId.value, basePayload)
+      const index = cycles.value.findIndex((item) => item.id === updated.id)
+      if (index >= 0) cycles.value[index] = updated
+      editingCycleId.value = null
+      showCycleForm.value = false
+      message.value = '草稿评价周期设置已更新。'
+      await loadCycleData()
+    } else {
+      const created = await evaluationApi.createCycle({
+        course_id: cycleForm.course_id,
+        learning_class_id: cycleForm.learning_class_id,
+        ...basePayload,
+      })
+      cycles.value.unshift(created)
+      selectedCycleId.value = created.id
+      cycleForm.title = ''
+      cycleForm.dimensions = defaultDimensions()
+      showCycleForm.value = false
+      message.value = '评价周期已创建，可确认设置后开放学生互评。'
+    }
   } catch (error) {
     errorMessage.value = errorText(error)
   } finally {
@@ -310,15 +444,20 @@ async function createCycle() {
   }
 }
 
-async function setCycleStatus(status: 'open' | 'review') {
+async function setCycleStatus(status: 'open' | 'review' | 'archived') {
   if (!selectedCycle.value) return
+  if (status === 'archived' && !window.confirm(`确认归档“${selectedCycle.value.title}”吗？归档后该周期将只读锁定。`)) return
   saving.value = true
   clearNotices()
   try {
     const updated = await evaluationApi.updateCycle(selectedCycle.value.id, { status })
     const index = cycles.value.findIndex((item) => item.id === updated.id)
     cycles.value[index] = updated
-    message.value = status === 'open' ? '评价周期已开放' : '已停止互评并进入教师审核'
+    message.value = status === 'open'
+      ? '评价周期已开放'
+      : status === 'review'
+        ? '已停止互评并进入教师审核'
+        : '评价周期已归档'
   } catch (error) {
     errorMessage.value = errorText(error)
   } finally {
@@ -356,14 +495,30 @@ async function openTeacherEvaluation(row: EvaluationDashboardRow) {
   teacherForm.value?.querySelector<HTMLInputElement>('input[type="number"]')?.focus({ preventScroll: true })
 }
 
-function openAiEvaluation(row: EvaluationDashboardRow) {
-  if (saving.value || openingTeacher.value) return
-  showBatchForm.value = false
-  evaluationMode.value = 'ai'
-  teacherTarget.value = row
-  const existing = submissions.value.find(
+async function openAiEvaluation(row: EvaluationDashboardRow) {
+  if (saving.value || openingTeacher.value || !selectedCycle.value) return
+  const cycleId = selectedCycle.value.id
+  let existing = submissions.value.find(
     (item) => item.source === 'ai' && item.student_id === row.student_id,
   )
+  if (!existing && row.ai_status !== 'missing') {
+    openingTeacher.value = true
+    try {
+      const data = await evaluationApi.submissions(cycleId, { student_id: row.student_id, source: 'ai' })
+      existing = data.items[0]
+    } catch (error) {
+      errorMessage.value = errorText(error)
+      return
+    } finally {
+      openingTeacher.value = false
+    }
+    if (cycleId !== selectedCycleId.value) return
+  }
+  showBatchForm.value = false
+  peerInspectTarget.value = null
+  evaluationMode.value = 'ai'
+  teacherTarget.value = row
+  aiCurrentSubmission.value = existing ?? null
   selectedCycle.value?.dimensions.forEach((dimension) => {
     const score = existing?.scores.find((item) => item.dimension_id === dimension.id)
     teacherScores[dimension.id] = score?.score ?? ''
@@ -371,7 +526,92 @@ function openAiEvaluation(row: EvaluationDashboardRow) {
   })
   teacherOverallComment.value = existing?.overall_comment ?? ''
   aiAdjustReason.value = ''
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  await nextTick()
+  teacherForm.value?.scrollIntoView({ block: 'start' })
+}
+
+const aiEvidenceView = computed(() => {
+  const ev = (aiCurrentSubmission.value?.evidence ?? {}) as Record<string, unknown>
+  const metricsRaw = (ev.metrics ?? {}) as Record<string, string>
+  const metrics = Object.entries(metricsRaw).map(([key, value]) => ({
+    key,
+    label: METRIC_LABELS[key] || key,
+    value,
+  }))
+  const covered = Array.isArray(ev.modules_covered) ? (ev.modules_covered as string[]) : []
+  const missing = Array.isArray(ev.modules_missing) ? (ev.modules_missing as string[]) : []
+  const adjustments = Array.isArray(ev.teacher_adjustments)
+    ? (ev.teacher_adjustments as Array<{ reason: string; adjusted_at: string }>)
+    : []
+  const narrative = (ev.narrative ?? null) as null | { model?: string; generated_at?: string }
+  return {
+    metrics,
+    covered,
+    missing,
+    rule: typeof ev.rule === 'string' ? ev.rule : '',
+    generatedAt: typeof ev.generated_at === 'string' ? ev.generated_at : '',
+    adjustments,
+    narrative,
+  }
+})
+
+async function openPeerInspect(row: EvaluationDashboardRow) {
+  if (!selectedCycle.value || loadingPeerInspect.value) return
+  const cycleId = selectedCycle.value.id
+  peerInspectTarget.value = row
+  peerInspectList.value = []
+  loadingPeerInspect.value = true
+  clearNotices()
+  try {
+    const data = await evaluationApi.submissions(cycleId, {
+      student_id: row.student_id, source: 'peer',
+    })
+    if (selectedCycleId.value === cycleId) peerInspectList.value = data.items
+  } catch (error) {
+    errorMessage.value = errorText(error)
+  } finally {
+    loadingPeerInspect.value = false
+  }
+}
+
+async function togglePeerValidity(item: CycleSubmission, isValid: boolean) {
+  if (!selectedCycle.value || !peerInspectTarget.value || saving.value) return
+  let reason = ''
+  if (!isValid) {
+    const input = window.prompt('请填写标记该条互评无效的原因（例如：敷衍打分、恶意低分等）：')?.trim()
+    if (!input) return
+    reason = input
+  }
+  saving.value = true
+  clearNotices()
+  try {
+    await evaluationApi.setPeerValidity(selectedCycle.value.id, item.id, isValid, reason)
+    message.value = isValid ? '已恢复该条互评有效并重算成绩' : '已标记该条互评无效并重算成绩'
+    await Promise.all([
+      loadCycleData(),
+      openPeerInspect(peerInspectTarget.value),
+    ])
+  } catch (error) {
+    errorMessage.value = errorText(error)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function openVersions(resultId: number, title: string) {
+  if (loadingVersions.value) return
+  showVersionsPanel.value = true
+  versionsTitle.value = title
+  versionItems.value = []
+  loadingVersions.value = true
+  clearNotices()
+  try {
+    versionItems.value = await evaluationApi.resultVersions(resultId)
+  } catch (error) {
+    errorMessage.value = errorText(error)
+  } finally {
+    loadingVersions.value = false
+  }
 }
 
 async function saveTeacherEvaluation(event: SubmitEvent) {
@@ -519,7 +759,10 @@ async function forcePublish(row: EvaluationDashboardRow) {
     `“${row.student_name}”的评价来源不完整。请输入本次特殊发布原因（将向学生展示并写入版本记录）：`,
   )?.trim()
   if (!reason) return
-  if (!window.confirm('特殊发布不会补算缺失来源，综合分将显示为“—”。确认继续吗？')) return
+  const confirmText = selectedCycle.value.partial_credit_enabled
+    ? '当前周期已开启“缺失来源归一化”，特殊发布将按已有来源权重计算暂定综合分。确认继续吗？'
+    : '特殊发布不会补算缺失来源，综合分将显示为“—”。确认继续吗？'
+  if (!window.confirm(confirmText)) return
   saving.value = true
   clearNotices()
   try {
@@ -624,6 +867,10 @@ async function requestReview(result: EvaluationResult) {
 watch(selectedCycleId, async () => {
   peerTarget.value = null
   teacherTarget.value = null
+  aiCurrentSubmission.value = null
+  peerInspectTarget.value = null
+  peerInspectList.value = []
+  showVersionsPanel.value = false
   showBatchForm.value = false
   batchPreview.value = null
   batchSelection.value = []
@@ -650,7 +897,7 @@ onMounted(initialize)
         <p class="muted">{{ isManager ? '创建周期、跟踪全班进度、审核并发布评价。' : '完成匿名互评，查看老师发布的个人成长建议。' }}</p>
       </div>
       <div v-if="isManager" class="actions">
-        <button class="button ghost" @click="showCycleForm = !showCycleForm">{{ showCycleForm ? '收起' : '新建评价周期' }}</button>
+        <button class="button ghost" @click="showCycleForm ? (showCycleForm = false, editingCycleId = null) : openCreateCycleForm()">{{ showCycleForm ? '收起' : '新建评价周期' }}</button>
         <a v-if="selectedCycle" class="button ghost" :href="evaluationApi.exportUrl(selectedCycle.id)">导出 Excel</a>
       </div>
     </div>
@@ -658,11 +905,11 @@ onMounted(initialize)
     <p v-if="message" class="success" role="status">{{ message }}</p>
     <p v-if="errorMessage" class="notice" role="alert">{{ errorMessage }}</p>
 
-    <form v-if="isManager && showCycleForm" class="card panel cycle-form" @submit.prevent="createCycle">
-      <div class="section-title"><div><p class="eyebrow">周期设置</p><h2>新建评价周期</h2></div><span>来源与维度权重均需合计 100%</span></div>
+    <form v-if="isManager && showCycleForm" class="card panel cycle-form" @submit.prevent="saveCycle">
+      <div class="section-title"><div><p class="eyebrow">周期设置</p><h2>{{ editingCycleId ? '编辑草稿评价周期' : '新建评价周期' }}</h2></div><span>来源与维度权重均需合计 100%</span></div>
       <div class="form-grid">
-        <div class="form-field"><label>课程</label><select v-model.number="cycleForm.course_id" required @change="courseChanged"><option :value="0" disabled>请选择</option><option v-for="item in courses" :key="item.id" :value="item.id">{{ item.name }}</option></select></div>
-        <div class="form-field"><label>班级</label><select v-model.number="cycleForm.learning_class_id" required><option :value="0" disabled>请选择</option><option v-for="item in selectedCourse?.classes ?? []" :key="item.id" :value="item.id">{{ item.name }}</option></select></div>
+        <div class="form-field"><label>课程</label><select v-model.number="cycleForm.course_id" :disabled="Boolean(editingCycleId)" required @change="courseChanged"><option :value="0" disabled>请选择</option><option v-for="item in courses" :key="item.id" :value="item.id">{{ item.name }}</option></select></div>
+        <div class="form-field"><label>班级</label><select v-model.number="cycleForm.learning_class_id" :disabled="Boolean(editingCycleId)" required><option :value="0" disabled>请选择</option><option v-for="item in selectedCourse?.classes ?? []" :key="item.id" :value="item.id">{{ item.name }}</option></select></div>
         <div class="form-field full"><label>评价标题</label><input v-model="cycleForm.title" required maxlength="120" placeholder="例如：十月学习成长评价" /></div>
         <div class="form-field"><label>开始时间</label><input v-model="cycleForm.starts_at" type="datetime-local" required /></div>
         <div class="form-field"><label>截止时间</label><input v-model="cycleForm.ends_at" type="datetime-local" required /></div>
@@ -673,16 +920,46 @@ onMounted(initialize)
         <label>学生互评权重<input v-model="cycleForm.peer_weight" type="number" min="0" max="100" step="0.01" /></label>
         <label>小叮当权重<input v-model="cycleForm.ai_weight" type="number" min="0" max="100" step="0.01" /></label>
       </div>
+      <div class="rule-grid">
+        <div class="form-field">
+          <label>练习计分策略</label>
+          <select v-model="cycleForm.practice_score_policy">
+            <option value="best">取最佳成绩</option>
+            <option value="latest">取最近成绩</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>练习每日计入上限（0 为不限）</label>
+          <input v-model.number="cycleForm.practice_daily_cap" type="number" min="0" max="50" />
+        </div>
+        <div class="form-field">
+          <label>迟到折算出勤权重（0~1）</label>
+          <input v-model="cycleForm.attendance_late_weight" type="number" min="0" max="1" step="0.05" />
+        </div>
+        <label class="inline-check rule-check">
+          <input v-model="cycleForm.partial_credit_enabled" type="checkbox" />
+          来源缺失时按已有来源归一化计算暂定综合分
+        </label>
+      </div>
       <div class="dimension-editor">
-        <div class="section-title"><h3>评价维度</h3><button class="button ghost compact" type="button" @click="addDimension">添加维度</button></div>
-        <div v-for="(item, index) in cycleForm.dimensions" :key="index" class="dimension-row">
-          <input v-model="item.name" required maxlength="80" aria-label="维度名称" placeholder="维度名称" />
-          <input v-model="item.description" maxlength="240" aria-label="维度说明" placeholder="评价说明" />
-          <label>权重<input v-model="item.weight" type="number" min="0.01" max="100" step="0.01" required /></label>
-          <button class="text-button danger" type="button" :disabled="cycleForm.dimensions.length === 1" @click="removeDimension(index)">移除</button>
+        <div class="section-title"><h3>评价维度与小叮当指标绑定</h3><button class="button ghost compact" type="button" @click="addDimension">添加维度</button></div>
+        <div v-for="(item, index) in cycleForm.dimensions" :key="index" class="dimension-block">
+          <div class="dimension-row">
+            <input v-model="item.name" required maxlength="80" aria-label="维度名称" placeholder="维度名称" />
+            <input v-model="item.description" maxlength="240" aria-label="维度说明" placeholder="评价说明" />
+            <label>权重<input v-model="item.weight" type="number" min="0.01" max="100" step="0.01" required /></label>
+            <button class="text-button danger" type="button" :disabled="cycleForm.dimensions.length === 1" @click="removeDimension(index)">移除</button>
+          </div>
+          <div class="metric-chips">
+            <span class="metric-label">绑定指标：</span>
+            <label v-for="metric in METRIC_OPTIONS" :key="metric.key" class="metric-chip" :class="{ active: item.metrics.includes(metric.key) }">
+              <input type="checkbox" :checked="item.metrics.includes(metric.key)" @change="toggleDimensionMetric(index, metric.key)" />
+              {{ metric.label }}
+            </label>
+          </div>
         </div>
       </div>
-      <div class="actions"><button class="button primary" :disabled="saving">创建周期</button><button class="button ghost" type="button" @click="showCycleForm = false">取消</button></div>
+      <div class="actions"><button class="button primary" :disabled="saving">{{ editingCycleId ? '保存修改' : '创建周期' }}</button><button class="button ghost" type="button" @click="showCycleForm = false; editingCycleId = null">取消</button></div>
     </form>
 
     <section class="card panel cycle-picker">
@@ -698,14 +975,17 @@ onMounted(initialize)
         <span>{{ selectedCycle.course_name }} · {{ selectedCycle.learning_class_name }}</span>
         <span>{{ localizedDate(selectedCycle.starts_at) }} 至 {{ localizedDate(selectedCycle.ends_at) }}</span>
         <span>教师 {{ selectedCycle.teacher_weight }}% · 互评 {{ selectedCycle.peer_weight }}% · 小叮当 {{ selectedCycle.ai_weight }}%</span>
+        <span>练习{{ selectedCycle.practice_score_policy === 'latest' ? '取最近' : '取最佳' }}{{ selectedCycle.practice_daily_cap ? `（日限 ${selectedCycle.practice_daily_cap} 次）` : '' }} · 迟到折算 {{ Math.round(Number(selectedCycle.attendance_late_weight) * 100) }}%{{ selectedCycle.partial_credit_enabled ? ' · 缺失归一化' : '' }}</span>
       </div>
       <div v-if="isManager && selectedCycle" class="actions cycle-actions">
         <button v-if="teacherCycleEditable && pendingTeachers[0]" class="button primary" :disabled="saving || openingTeacher" @click="openTeacherEvaluation(pendingTeachers[0])">开始教师评价（剩 {{ pendingTeachers.length }} 人）</button>
+        <button v-if="selectedCycle.status === 'draft'" class="button ghost" :disabled="saving" @click="openEditCycleForm">编辑周期设置</button>
         <button v-if="selectedCycle.status === 'draft'" class="button ghost" :disabled="saving" @click="setCycleStatus('open')">开放评价</button>
         <button v-if="selectedCycle.status === 'open'" class="button ghost" :disabled="saving" @click="setCycleStatus('review')">截止互评并审核</button>
         <button v-if="selectedCycle.status === 'review'" class="button ghost" :disabled="saving" @click="setCycleStatus('open')">重新开放</button>
         <button v-if="!['published','archived'].includes(selectedCycle.status)" class="button ghost" :disabled="saving" @click="generateAiDrafts">分批生成小叮当草稿</button>
         <button v-if="!['published','archived'].includes(selectedCycle.status)" class="button primary" :disabled="saving || !publishSelection.length" @click="publishAll">发布勾选结果（{{ publishSelection.length }}）</button>
+        <button v-if="selectedCycle.status === 'published'" class="button ghost" :disabled="saving" @click="setCycleStatus('archived')">归档周期</button>
       </div>
     </section>
 
@@ -740,6 +1020,34 @@ onMounted(initialize)
 
     <form v-if="isManager && teacherTarget && selectedCycle" ref="teacherForm" class="card panel evaluation-form" @submit.prevent="saveTeacherEvaluation($event)">
       <div class="section-title"><div><p class="eyebrow">{{ evaluationMode === 'teacher' ? '教师评价' : '小叮当评价草稿' }}</p><h2>{{ teacherTarget.student_name }}（{{ teacherTarget.student_number }}）</h2><small v-if="evaluationMode === 'teacher'" class="muted">本班待评 {{ pendingTeachers.length }} 人</small></div><button type="button" class="text-button" :disabled="saving" @click="teacherTarget = null">关闭</button></div>
+      <section v-if="evaluationMode === 'ai' && aiCurrentSubmission" class="evidence-panel">
+        <div class="evidence-head">
+          <strong>小叮当学习数据依据</strong>
+          <small v-if="aiEvidenceView.generatedAt">生成于 {{ localizedDate(aiEvidenceView.generatedAt) }} · {{ aiEvidenceView.rule || '规则引擎' }}</small>
+        </div>
+        <div class="evidence-modules">
+          <span v-for="mod in aiEvidenceView.covered" :key="`cov-${mod}`" class="mini-status done">已覆盖：{{ mod }}</span>
+          <span v-for="mod in aiEvidenceView.missing" :key="`mis-${mod}`" class="mini-status rejected">缺失：{{ mod }}</span>
+          <span v-if="!aiEvidenceView.covered.length && !aiEvidenceView.missing.length" class="muted">本周期暂无可用学习模块数据</span>
+        </div>
+        <div v-if="aiEvidenceView.metrics.length" class="evidence-metrics">
+          <article v-for="metric in aiEvidenceView.metrics" :key="metric.key">
+            <small>{{ metric.label }}</small>
+            <strong>{{ metric.value }}</strong>
+          </article>
+        </div>
+        <div v-if="aiEvidenceView.narrative?.model" class="evidence-note">
+          AI 评语模型：{{ aiEvidenceView.narrative.model }}（{{ aiEvidenceView.narrative.generated_at ? localizedDate(aiEvidenceView.narrative.generated_at) : '' }}）
+        </div>
+        <div v-if="aiEvidenceView.adjustments.length" class="evidence-adjustments">
+          <strong>历史修正记录（最近 {{ aiEvidenceView.adjustments.length }} 次）</strong>
+          <ul>
+            <li v-for="(adj, idx) in aiEvidenceView.adjustments" :key="idx">
+              {{ localizedDate(adj.adjusted_at) }}：{{ adj.reason }}
+            </li>
+          </ul>
+        </div>
+      </section>
       <div v-if="evaluationMode === 'teacher'" class="actions score-presets" aria-label="按各项满分比例填分">
         <span>统一填分</span>
         <button v-for="percent in [80, 90, 100]" :key="percent" type="button" class="button ghost compact" :disabled="saving" @click="fillTeacherScores(teacherScores, percent)">{{ percent === 100 ? '满分' : `${percent}%` }}</button>
@@ -772,6 +1080,73 @@ onMounted(initialize)
         <article><small>待处理复核</small><strong>{{ dashboard.summary.pending_reviews }}</strong><span>份</span></article>
       </section>
 
+      <section v-if="peerInspectTarget" class="card panel inspect-panel">
+        <div class="section-title">
+          <div>
+            <p class="eyebrow">互评明细与异常剔除</p>
+            <h2>{{ peerInspectTarget.student_name }}（{{ peerInspectTarget.student_number }}）收到的互评</h2>
+          </div>
+          <button type="button" class="text-button" @click="peerInspectTarget = null">关闭</button>
+        </div>
+        <p v-if="loadingPeerInspect" class="muted">正在加载互评明细…</p>
+        <p v-else-if="!peerInspectList.length" class="muted">该学生暂未收到互评记录。</p>
+        <div v-else class="peer-inspect-list">
+          <article v-for="item in peerInspectList" :key="item.id" class="peer-inspect-card" :class="{ invalid: !item.is_valid }">
+            <div class="peer-inspect-head">
+              <div>
+                <strong>评价人：{{ item.evaluator_name || '未知' }}</strong>
+                <small v-if="item.evaluator_number">（{{ item.evaluator_number }}）</small>
+                <span :class="['mini-status', item.is_valid ? 'done' : 'rejected']">{{ item.is_valid ? '有效' : '已标记无效' }}</span>
+              </div>
+              <div class="actions">
+                <small v-if="item.submitted_at" class="muted">{{ localizedDate(item.submitted_at) }}</small>
+                <button v-if="item.is_valid && teacherCycleEditable" type="button" class="text-button danger" :disabled="saving" @click="togglePeerValidity(item, false)">标记无效</button>
+                <button v-else-if="!item.is_valid && teacherCycleEditable" type="button" class="text-button" :disabled="saving" @click="togglePeerValidity(item, true)">恢复有效</button>
+              </div>
+            </div>
+            <div class="peer-score-chips">
+              <span v-for="sc in item.scores" :key="sc.dimension_id">{{ sc.dimension_name }}：<strong>{{ sc.score }}</strong>/{{ sc.max_score }}<em v-if="sc.comment">（{{ sc.comment }}）</em></span>
+            </div>
+            <p v-if="item.overall_comment" class="peer-comment">综合评语：{{ item.overall_comment }}</p>
+            <p v-if="!item.is_valid && item.invalid_reason" class="warning-text">无效原因：{{ item.invalid_reason }}</p>
+          </article>
+        </div>
+      </section>
+
+      <section v-if="showVersionsPanel" class="card panel inspect-panel">
+        <div class="section-title">
+          <div><p class="eyebrow">发布历史版本</p><h2>{{ versionsTitle }}</h2></div>
+          <button type="button" class="text-button" @click="showVersionsPanel = false">关闭</button>
+        </div>
+        <p v-if="loadingVersions" class="muted">正在加载历史版本…</p>
+        <p v-else-if="!versionItems.length" class="muted">暂无历史发布版本。</p>
+        <div v-else class="version-list">
+          <article v-for="ver in versionItems" :key="ver.id" class="version-card">
+            <div class="peer-inspect-head">
+              <div>
+                <strong>第 {{ ver.version }} 版</strong>
+                <span v-if="ver.snapshot.is_forced_publish" class="mini-status draft">特殊发布</span>
+                <span v-else-if="ver.snapshot.is_provisional" class="mini-status draft">暂定分</span>
+                <span v-else class="mini-status done">正式发布</span>
+              </div>
+              <small class="muted">{{ localizedDate(ver.created_at) }} · {{ ver.published_by_name }}</small>
+            </div>
+            <div class="peer-score-chips">
+              <span>综合分：<strong>{{ ver.snapshot.composite_score ?? '—' }}</strong></span>
+              <span>教师：{{ ver.snapshot.teacher_score ?? '—' }}</span>
+              <span>互评：{{ ver.snapshot.peer_score ?? '—' }}</span>
+              <span>小叮当：{{ ver.snapshot.ai_score ?? '—' }}</span>
+            </div>
+            <p v-if="ver.snapshot.publish_reason" class="warning-text">发布说明：{{ ver.snapshot.publish_reason }}</p>
+            <small v-if="ver.snapshot.rule_snapshot?.source_weights" class="muted">
+              当时规则：师 {{ ver.snapshot.rule_snapshot.source_weights.teacher }}% / 生 {{ ver.snapshot.rule_snapshot.source_weights.peer }}% / 叮 {{ ver.snapshot.rule_snapshot.source_weights.ai }}%
+              · 练习{{ ver.snapshot.rule_snapshot.practice_score_policy === 'latest' ? '取最近' : '取最佳' }}
+              · 迟到权重 {{ ver.snapshot.rule_snapshot.attendance_late_weight ?? '1.00' }}
+            </small>
+          </article>
+        </div>
+      </section>
+
       <section class="card panel table-wrap">
         <div class="section-title"><div><p class="eyebrow">全班进度</p><h2>学生评价情况</h2></div><div v-if="teacherCycleEditable" class="actions batch-toolbar"><button v-if="pendingTeachers.length" type="button" class="button ghost compact" :disabled="saving || openingTeacher" @click="batchEvaluatePending">批量评价待评学生（{{ pendingTeachers.length }}）</button><button type="button" class="button ghost compact" :disabled="saving || openingTeacher || !batchSelection.length" @click="openBatchEvaluation">批量评价已勾选（{{ batchSelection.length }}）</button></div></div>
         <table class="data-table">
@@ -783,11 +1158,11 @@ onMounted(initialize)
               <td><strong>{{ row.student_name }}</strong><br /><small>{{ row.student_number }}</small></td>
               <td>完成 {{ row.peer_given }}/{{ row.peer_required }}<br /><small>收到 {{ row.peer_received }} 份</small></td>
               <td><span :class="['mini-status', row.teacher_done ? 'done' : 'pending']">{{ row.teacher_done ? '已完成' : '待评价' }}</span></td>
-              <td><span :class="['mini-status', row.ai_status]">{{ { missing: '未生成', draft: '待审核', approved: '已批准', rejected: '已驳回' }[row.ai_status] }}</span><br /><small v-if="row.ai_data_sufficient === false">数据不足</small></td>
+              <td><span :class="['mini-status', row.ai_status]">{{ { missing: '未生成', draft: '待审核', approved: '已批准', rejected: '已驳回' }[row.ai_status] }}</span><br /><small v-if="row.ai_data_sufficient === false">数据不足{{ row.ai_missing_modules?.length ? `（缺：${row.ai_missing_modules.join('、')}）` : '' }}</small></td>
               <td><small>师 {{ row.teacher_score ?? '—' }} / 生 {{ row.peer_score ?? '—' }} / 叮 {{ row.ai_score ?? '—' }}</small></td>
               <td><strong>{{ row.composite_score ?? '—' }}</strong></td>
               <td><span v-if="row.warnings.length" class="warning-text">{{ row.warnings.join('、') }}</span><span v-else class="muted">正常</span><small v-if="row.review_request" class="review-alert">复核：{{ row.review_request.reason }}</small></td>
-              <td><div class="row-actions"><template v-if="!row.is_published"><button v-if="teacherCycleEditable" class="text-button" :disabled="saving || openingTeacher" @click="openTeacherEvaluation(row)">{{ row.teacher_done ? '修改教师评价' : '教师评价' }}</button><button v-if="['draft','approved'].includes(row.ai_status) && row.ai_data_sufficient" class="text-button" :disabled="saving || openingTeacher" @click="openAiEvaluation(row)">编辑小叮当</button><button v-if="row.ai_status === 'draft' && row.ai_data_sufficient" class="text-button" @click="reviewAi(row, 'approve')">批准小叮当</button><button v-if="row.ai_status === 'draft'" class="text-button danger" @click="reviewAi(row, 'reject')">驳回</button><button v-if="row.can_force_publish" class="text-button warning-action" :disabled="saving" @click="forcePublish(row)">特殊发布</button></template><template v-if="row.review_request?.status === 'pending'"><button class="text-button" @click="handleReview(row, 'approved')">处理复核</button><button class="text-button danger" @click="handleReview(row, 'rejected')">拒绝复核</button></template><button v-if="row.is_published" class="text-button danger" @click="withdrawResult(row)">撤回结果</button></div></td>
+              <td><div class="row-actions"><template v-if="!row.is_published"><button v-if="teacherCycleEditable" class="text-button" :disabled="saving || openingTeacher" @click="openTeacherEvaluation(row)">{{ row.teacher_done ? '修改教师评价' : '教师评价' }}</button><button v-if="row.ai_status !== 'missing'" class="text-button" :disabled="saving || openingTeacher" @click="openAiEvaluation(row)">{{ row.ai_data_sufficient ? '编辑小叮当' : '查看小叮当依据' }}</button><button v-if="row.ai_status === 'draft' && row.ai_data_sufficient" class="text-button" @click="reviewAi(row, 'approve')">批准小叮当</button><button v-if="row.ai_status === 'draft'" class="text-button danger" @click="reviewAi(row, 'reject')">驳回</button><button v-if="row.can_force_publish" class="text-button warning-action" :disabled="saving" @click="forcePublish(row)">特殊发布</button></template><button class="text-button" :disabled="loadingPeerInspect" @click="openPeerInspect(row)">互评明细（{{ row.peer_received }}）</button><button v-if="row.result_id && row.version > 0" class="text-button" :disabled="loadingVersions" @click="openVersions(row.result_id, `${row.student_name} 的历史版本`)">历史版本（v{{ row.version }}）</button><template v-if="row.review_request?.status === 'pending'"><button class="text-button" @click="handleReview(row, 'approved')">处理复核</button><button class="text-button danger" @click="handleReview(row, 'rejected')">拒绝复核</button></template><button v-if="row.is_published" class="text-button danger" @click="withdrawResult(row)">撤回结果</button></div></td>
             </tr>
           </tbody>
         </table>
@@ -816,9 +1191,33 @@ onMounted(initialize)
 
       <section v-if="selectedCycle.status !== 'open' && !currentResults.length" class="card panel empty-state"><h3>评价结果尚未发布</h3><p>老师正在汇总教师评价、匿名互评和小叮当学习数据评价。</p></section>
 
+      <section v-if="showVersionsPanel" class="card panel inspect-panel">
+        <div class="section-title">
+          <div><p class="eyebrow">历史发布版本</p><h2>{{ versionsTitle }}</h2></div>
+          <button type="button" class="text-button" @click="showVersionsPanel = false">关闭</button>
+        </div>
+        <p v-if="loadingVersions" class="muted">正在加载历史版本…</p>
+        <p v-else-if="!versionItems.length" class="muted">暂无历史版本。</p>
+        <div v-else class="version-list">
+          <article v-for="ver in versionItems" :key="ver.id" class="version-card">
+            <div class="peer-inspect-head">
+              <strong>第 {{ ver.version }} 版</strong>
+              <small class="muted">{{ localizedDate(ver.created_at) }}</small>
+            </div>
+            <div class="peer-score-chips">
+              <span>综合分：<strong>{{ ver.snapshot.composite_score ?? '—' }}</strong></span>
+              <span>教师：{{ ver.snapshot.teacher_score ?? '—' }}</span>
+              <span>互评：{{ ver.snapshot.peer_score ?? '—' }}</span>
+              <span>小叮当：{{ ver.snapshot.ai_score ?? '—' }}</span>
+            </div>
+            <p v-if="ver.snapshot.publish_reason" class="warning-text">发布说明：{{ ver.snapshot.publish_reason }}</p>
+          </article>
+        </div>
+      </section>
+
       <section v-for="result in currentResults" :key="result.id" class="result-card">
-        <div class="result-hero"><div><p class="eyebrow">已发布 · 第 {{ result.version }} 版</p><h2>{{ result.cycle_title }}</h2><span>{{ result.course_name }} · {{ result.learning_class_name }}</span></div><div class="total-score"><small>{{ result.is_complete ? '综合评价' : '来源不完整' }}</small><strong>{{ result.composite_score ?? '—' }}</strong><span v-if="result.composite_score !== null">分</span></div></div>
-        <div v-if="result.is_forced_publish" class="incomplete-notice"><strong>本评价为特殊发布，部分评价来源尚未完成，系统未计算综合分。</strong><span>发布说明：{{ result.publish_reason }}</span></div>
+        <div class="result-hero"><div><p class="eyebrow">已发布 · 第 {{ result.version }} 版 <button v-if="result.version > 0" type="button" class="hero-link" @click="openVersions(result.id, `${result.cycle_title} 历史版本`)">查看历史版本</button></p><h2>{{ result.cycle_title }}</h2><span>{{ result.course_name }} · {{ result.learning_class_name }}</span></div><div class="total-score"><small>{{ result.is_complete ? '综合评价' : result.is_provisional ? '暂定综合分' : '来源不完整' }}</small><strong>{{ result.composite_score ?? '—' }}</strong><span v-if="result.composite_score !== null">分</span></div></div>
+        <div v-if="result.is_forced_publish" class="incomplete-notice"><strong>{{ result.composite_score !== null ? '本评价为特殊发布，部分来源缺失，已按现有来源权重归一化计算暂定综合分。' : '本评价为特殊发布，部分评价来源尚未完成，系统未计算综合分。' }}</strong><span>发布说明：{{ result.publish_reason }}</span></div>
         <div v-else-if="result.is_provisional" class="incomplete-notice"><strong>本评价为暂定分：部分来源缺失，已按现有来源权重归一化计算。</strong><span>待全部来源完成后将自动更新为正式综合分。</span></div>
         <div class="source-grid"><article><small>教师评价 · 权重 {{ selectedCycle.teacher_weight }}%</small><strong>{{ result.teacher_score ?? '—' }}</strong><span class="contribution">折算贡献 {{ sourceContribution(result.teacher_score, selectedCycle.teacher_weight) }}</span></article><article><small>匿名互评 · 权重 {{ selectedCycle.peer_weight }}%</small><strong>{{ result.peer_score ?? '—' }}</strong><span class="contribution">折算贡献 {{ sourceContribution(result.peer_score, selectedCycle.peer_weight) }}</span></article><article><small>小叮当评价 · 权重 {{ selectedCycle.ai_weight }}%</small><strong>{{ result.ai_score ?? '—' }}</strong><span class="contribution">折算贡献 {{ sourceContribution(result.ai_score, selectedCycle.ai_weight) }}</span></article></div>
         <div class="dimension-result-grid"><article v-for="item in result.dimension_results" :key="item.dimension_id"><div><strong>{{ item.name }}</strong><span>{{ item.score ?? '—' }} 分</span></div><div class="progress-track"><i :style="{ width: `${Math.min(100, Number(item.score ?? 0))}%` }" /></div><small>教师 {{ item.teacher_score ?? '—' }} · 互评 {{ item.peer_score ?? '—' }} · 小叮当 {{ item.ai_score ?? '—' }}</small></article></div>
@@ -832,7 +1231,7 @@ onMounted(initialize)
 </template>
 
 <style scoped>
-.page-heading,.section-title{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:18px}.page-heading h2,.section-title h2,.section-title h3{margin:4px 0 0}.page-heading>.actions{flex-wrap:nowrap}.card{margin-bottom:20px}.cycle-form{display:grid;gap:20px}.weight-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.weight-grid label,.dimension-row label{display:grid;gap:7px;color:#59677d;font-size:12px;font-weight:700}.dimension-editor{padding:16px;border:1px solid #e7ebf2;border-radius:13px;background:#fafbfe}.dimension-row{display:grid;grid-template-columns:1fr 2fr 130px auto;gap:10px;align-items:end;margin-top:10px}.compact{padding:7px 10px;font-size:11px}.cycle-picker{display:grid;grid-template-columns:minmax(230px,340px) 1fr;gap:16px;align-items:end}.cycle-meta{display:flex;flex-wrap:wrap;gap:8px 15px;align-items:center;color:#6c7a8f;font-size:12px}.status,.mini-status{display:inline-block;padding:5px 9px;border-radius:999px;font-size:11px;font-weight:800}.status-draft,.mini-status.missing,.mini-status.pending{color:#6c7280;background:#eef1f5}.status-open,.mini-status.done,.mini-status.approved{color:#16715d;background:#ddf7ef}.status-review,.mini-status.draft{color:#8a5a00;background:#fff1cf}.status-published{color:#3048a5;background:#e8ecff}.mini-status.rejected{color:#a63c4a;background:#ffe7eb}.cycle-actions{grid-column:1/-1;padding-top:14px;border-top:1px solid #edf0f5}.evaluation-form{border-top:3px solid #4d65dc}.score-form-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:16px}.score-field{display:grid;grid-template-columns:1fr 110px;gap:8px;padding:14px;border:1px solid #e5eaf2;border-radius:12px;background:#fafbfe}.score-field>div{display:grid;gap:3px}.score-field span{color:#8290a3;font-size:11px}.score-field input:last-child{grid-column:1/-1}.form-field textarea{min-height:88px}.stat-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px}.stat-grid article{padding:17px;border:1px solid #e5e9f1;border-radius:14px;background:#fff;box-shadow:0 8px 25px rgba(30,45,80,.04)}.stat-grid small{display:block;color:#8390a4}.stat-grid strong{display:inline-block;margin:8px 4px 0 0;font-size:26px;color:#23304a}.stat-grid span{color:#8390a4;font-size:12px}.table-wrap{overflow:auto}.data-table small{color:#8390a4}.row-actions{display:grid;gap:5px;min-width:100px}.text-button{padding:0;border:0;color:#3f59c7;background:transparent;font-size:12px;font-weight:700;text-align:left}.text-button.danger,.warning-text{color:#b74754}.lookup-form{display:flex;gap:10px;max-width:560px;margin-top:16px}.lookup-form input{flex:1}.target-confirm{display:flex;align-items:center;gap:10px;margin-bottom:18px;padding:14px;border-radius:12px;background:#eef2ff}.target-confirm span,.target-confirm small{color:#75839a;font-size:12px}.target-confirm strong{color:#263650}.target-confirm em{margin-left:auto;color:#765600;font-size:11px;font-style:normal}.result-card{overflow:hidden;margin-bottom:22px;border:1px solid #dfe7ee;border-radius:18px;background:#fff;box-shadow:0 16px 40px rgba(25,55,75,.06)}.result-hero{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:24px;color:#fff;background:linear-gradient(120deg,#157d6a,#2bad92)}.result-hero h2{margin:4px 0}.result-hero .eyebrow,.result-hero span{color:rgba(255,255,255,.72)}.total-score{text-align:right}.total-score small{display:block;opacity:.72}.total-score strong{font-size:38px}.total-score span{margin-left:4px}.source-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:#e9edf2}.source-grid article{padding:17px;background:#fff;text-align:center}.source-grid small{display:block;color:#8390a4}.source-grid strong{display:block;margin-top:4px;font-size:21px}.source-grid .contribution{display:block;margin-top:5px;color:#8390a4;font-size:11px}.dimension-result-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:20px}.dimension-result-grid article{padding:14px;border:1px solid #e7ebf2;border-radius:12px}.dimension-result-grid article>div:first-child{display:flex;justify-content:space-between}.dimension-result-grid small{color:#8290a3}.progress-track{height:7px;margin:10px 0;border-radius:999px;background:#edf1f5}.progress-track i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#4770df,#2bb89c)}.feedback-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:0 20px 20px}.feedback-grid article{padding:16px;border-radius:12px;background:#f7f9fc}.feedback-grid h3{margin:0 0 9px;font-size:14px}.feedback-grid p{margin:6px 0;color:#56657a;font-size:12px;line-height:1.7}.review-box{padding:18px 20px;border-top:1px solid #edf0f5;background:#fbfcfe}.review-box form{display:grid;grid-template-columns:1fr auto;gap:10px}.review-box form label{grid-column:1/-1;font-size:12px;font-weight:700}.review-box textarea{min-height:70px}.empty-state{text-align:center;padding:45px}.empty-state h3{margin:0 0 8px}.empty-state p{color:#7b899e}.danger:disabled{opacity:.4}@media(max-width:1050px){.stat-grid{grid-template-columns:repeat(3,1fr)}.dimension-row{grid-template-columns:1fr 1fr}.feedback-grid{grid-template-columns:1fr}}@media(max-width:760px){.page-heading,.section-title{align-items:flex-start;flex-direction:column}.cycle-picker{grid-template-columns:1fr}.weight-grid,.stat-grid,.score-form-grid,.dimension-result-grid,.source-grid{grid-template-columns:1fr}.dimension-row{grid-template-columns:1fr}.lookup-form{flex-direction:column}.result-hero{align-items:flex-start}.feedback-grid{padding:0 14px 14px}.dimension-result-grid{padding:14px}.review-box form{grid-template-columns:1fr}.table-wrap{overflow:auto}}
+.page-heading,.section-title{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:18px}.page-heading h2,.section-title h2,.section-title h3{margin:4px 0 0}.page-heading>.actions{flex-wrap:nowrap}.card{margin-bottom:20px}.cycle-form{display:grid;gap:20px}.weight-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.weight-grid label,.dimension-row label{display:grid;gap:7px;color:#59677d;font-size:12px;font-weight:700}.dimension-editor{padding:16px;border:1px solid #e7ebf2;border-radius:13px;background:#fafbfe}.dimension-row{display:grid;grid-template-columns:1fr 2fr 130px auto;gap:10px;align-items:end;margin-top:10px}.compact{padding:7px 10px;font-size:11px}.cycle-picker{display:grid;grid-template-columns:minmax(230px,340px) 1fr;gap:16px;align-items:end}.cycle-meta{display:flex;flex-wrap:wrap;gap:8px 15px;align-items:center;color:#6c7a8f;font-size:12px}.status,.mini-status{display:inline-block;padding:5px 9px;border-radius:999px;font-size:11px;font-weight:800}.status-draft,.mini-status.missing,.mini-status.pending{color:#6c7280;background:#eef1f5}.status-open,.mini-status.done,.mini-status.approved{color:#16715d;background:#ddf7ef}.status-review,.mini-status.draft{color:#8a5a00;background:#fff1cf}.status-published{color:#3048a5;background:#e8ecff}.mini-status.rejected{color:#a63c4a;background:#ffe7eb}.cycle-actions{grid-column:1/-1;padding-top:14px;border-top:1px solid #edf0f5}.evaluation-form{border-top:3px solid #4d65dc}.score-form-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:16px}.score-field{display:grid;grid-template-columns:1fr 110px;gap:8px;padding:14px;border:1px solid #e5eaf2;border-radius:12px;background:#fafbfe}.score-field>div{display:grid;gap:3px}.score-field span{color:#8290a3;font-size:11px}.score-field input:last-child{grid-column:1/-1}.form-field textarea{min-height:88px}.stat-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:20px}.stat-grid article{padding:17px;border:1px solid #e5e9f1;border-radius:14px;background:#fff;box-shadow:0 8px 25px rgba(30,45,80,.04)}.stat-grid small{display:block;color:#8390a4}.stat-grid strong{display:inline-block;margin:8px 4px 0 0;font-size:26px;color:#23304a}.stat-grid span{color:#8390a4;font-size:12px}.table-wrap{overflow:auto}.data-table small{color:#8390a4}.row-actions{display:grid;gap:5px;min-width:100px}.text-button{padding:0;border:0;color:#3f59c7;background:transparent;font-size:12px;font-weight:700;text-align:left}.text-button.danger,.warning-text{color:#b74754}.lookup-form{display:flex;gap:10px;max-width:560px;margin-top:16px}.lookup-form input{flex:1}.target-confirm{display:flex;align-items:center;gap:10px;margin-bottom:18px;padding:14px;border-radius:12px;background:#eef2ff}.target-confirm span,.target-confirm small{color:#75839a;font-size:12px}.target-confirm strong{color:#263650}.target-confirm em{margin-left:auto;color:#765600;font-size:11px;font-style:normal}.result-card{overflow:hidden;margin-bottom:22px;border:1px solid #dfe7ee;border-radius:18px;background:#fff;box-shadow:0 16px 40px rgba(25,55,75,.06)}.result-hero{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:24px;color:#fff;background:linear-gradient(120deg,#157d6a,#2bad92)}.result-hero h2{margin:4px 0}.result-hero .eyebrow,.result-hero span{color:rgba(255,255,255,.72)}.total-score{text-align:right}.total-score small{display:block;opacity:.72}.total-score strong{font-size:38px}.total-score span{margin-left:4px}.source-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:#e9edf2}.source-grid article{padding:17px;background:#fff;text-align:center}.source-grid small{display:block;color:#8390a4}.source-grid strong{display:block;margin-top:4px;font-size:21px}.source-grid .contribution{display:block;margin-top:5px;color:#8390a4;font-size:11px}.dimension-result-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:20px}.dimension-result-grid article{padding:14px;border:1px solid #e7ebf2;border-radius:12px}.dimension-result-grid article>div:first-child{display:flex;justify-content:space-between}.dimension-result-grid small{color:#8290a3}.progress-track{height:7px;margin:10px 0;border-radius:999px;background:#edf1f5}.progress-track i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#4770df,#2bb89c)}.feedback-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:0 20px 20px}.feedback-grid article{padding:16px;border-radius:12px;background:#f7f9fc}.feedback-grid h3{margin:0 0 9px;font-size:14px}.feedback-grid p{margin:6px 0;color:#56657a;font-size:12px;line-height:1.7}.review-box{padding:18px 20px;border-top:1px solid #edf0f5;background:#fbfcfe}.review-box form{display:grid;grid-template-columns:1fr auto;gap:10px}.review-box form label{grid-column:1/-1;font-size:12px;font-weight:700}.review-box textarea{min-height:70px}.empty-state{text-align:center;padding:45px}.empty-state h3{margin:0 0 8px}.empty-state p{color:#7b899e}.danger:disabled{opacity:.4}@media(max-width:1050px){.stat-grid{grid-template-columns:repeat(3,1fr)}.dimension-row{grid-template-columns:1fr 1fr}.feedback-grid{grid-template-columns:1fr}}@media(max-width:760px){.page-heading,.section-title{align-items:flex-start;flex-direction:column}.cycle-picker{grid-template-columns:1fr}.weight-grid,.stat-grid,.score-form-grid,.dimension-result-grid,.source-grid{grid-template-columns:1fr}.dimension-row{grid-template-columns:1fr}.lookup-form{flex-direction:column}.result-hero{align-items:flex-start}.feedback-grid{padding:0 14px 14px}.dimension-result-grid{padding:14px}.review-box form{grid-template-columns:1fr}.table-wrap{overflow:auto}}
 .review-alert{display:block;max-width:180px;margin-top:6px;color:#805d00!important}
 .text-button.warning-action{color:#946200}
 .incomplete-notice{display:grid;gap:4px;padding:14px 20px;color:#765600;background:#fff4d8}
@@ -846,5 +1245,36 @@ onMounted(initialize)
 .quick-score-field input[type='number']:last-child { grid-column: 2; }
 .dimension-comment { grid-column: 1 / -1; }
 .comment-toggle { margin-bottom: 12px; }
-.batch-form{border-top-color:#168b78}.overwrite-check{display:flex;align-items:center;gap:8px;margin:14px 0;color:#4f5f73;font-size:12px;font-weight:700}.overwrite-check input{width:16px;height:16px}.batch-preview{margin:15px 0;padding:15px;border:1px solid #cae8df;border-radius:12px;background:#f1fbf7}.batch-preview>strong{color:#126b5d}.batch-preview>div{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:9px;color:#45566c;font-size:12px}.batch-preview ul{margin:10px 0 0;padding-left:18px;color:#7b5960;font-size:11px}.batch-toolbar{align-items:center;flex-wrap:wrap}.batch-toolbar>span{color:#7d899a;font-size:12px}@media(max-width:760px){.batch-toolbar{align-items:stretch;width:100%}.batch-toolbar .button{width:100%}}
+.batch-form{border-top-color:#168b78}.overwrite-check{display:flex;align-items:center;gap:8px;margin:14px 0;color:#4f5f73;font-size:12px;font-weight:700}.overwrite-check input{width:16px;height:16px}.batch-preview{margin:15px 0;padding:15px;border:1px solid #cae8df;border-radius:12px;background:#f1fbf7}.batch-preview>strong{color:#126b5d}.batch-preview>div{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:9px;color:#45566c;font-size:12px}.batch-preview ul{margin:10px 0 0;padding-left:18px;color:#7b5960;font-size:11px}.batch-toolbar{align-items:center;flex-wrap:wrap}.batch-toolbar>span{color:#7d899a;font-size:12px}
+.rule-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:14px;border:1px solid #e7ebf2;border-radius:12px;background:#f8fafd}
+.rule-check{grid-column:1/-1;display:flex;align-items:center;gap:8px;color:#4f5f73;font-size:12px;font-weight:700}
+.rule-check input{width:16px;height:16px}
+.dimension-block{padding-bottom:10px;border-bottom:1px dashed #e6ebf2}
+.dimension-block:last-child{padding-bottom:0;border-bottom:0}
+.metric-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
+.metric-label{color:#6d7b90;font-size:11px;font-weight:700}
+.metric-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid #dce3ee;border-radius:999px;background:#fff;color:#59677d;font-size:11px;cursor:pointer}
+.metric-chip.active{border-color:#4d65dc;background:#eef2ff;color:#3048a5;font-weight:700}
+.metric-chip input{width:12px;height:12px;margin:0}
+.status-archived{color:#5c6574;background:#e6e9ef}
+.evidence-panel{margin-bottom:16px;padding:14px 16px;border:1px solid #dbe6f5;border-radius:12px;background:#f5f9ff;display:grid;gap:10px}
+.evidence-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.evidence-head small,.evidence-note{color:#69788e;font-size:11px}
+.evidence-modules{display:flex;flex-wrap:wrap;gap:6px}
+.evidence-metrics{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.evidence-metrics article{padding:8px 10px;border:1px solid #e3ebf6;border-radius:8px;background:#fff}
+.evidence-metrics small{display:block;color:#78869a;font-size:11px}
+.evidence-metrics strong{font-size:16px;color:#23304a}
+.evidence-adjustments{font-size:12px;color:#556478}
+.evidence-adjustments ul{margin:4px 0 0;padding-left:18px}
+.inspect-panel{border-top:3px solid #2b8a78}
+.peer-inspect-list,.version-list{display:grid;gap:10px}
+.peer-inspect-card,.version-card{padding:12px 14px;border:1px solid #e5eaf2;border-radius:10px;background:#fafbfe;display:grid;gap:8px}
+.peer-inspect-card.invalid{border-color:#f0c4ca;background:#fff8f9}
+.peer-inspect-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.peer-score-chips{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px;color:#46556b}
+.peer-score-chips em{font-style:normal;color:#7c8a9e}
+.peer-comment{margin:0;font-size:12px;color:#4a586d}
+.hero-link{margin-left:10px;padding:2px 8px;border:1px solid rgba(255,255,255,.45);border-radius:999px;background:rgba(255,255,255,.14);color:#fff;font-size:11px;cursor:pointer}
+@media(max-width:760px){.rule-grid{grid-template-columns:1fr}.batch-toolbar{align-items:stretch;width:100%}.batch-toolbar .button{width:100%}}
 </style>
