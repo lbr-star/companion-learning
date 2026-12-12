@@ -124,6 +124,7 @@ export interface EvaluationDashboardRow {
   teacher_done: boolean
   ai_status: 'missing' | 'draft' | 'approved' | 'rejected'
   ai_data_sufficient: boolean | null
+  ai_missing_modules: string[]
   teacher_score: string | null
   peer_score: string | null
   ai_score: string | null
@@ -133,6 +134,7 @@ export interface EvaluationDashboardRow {
   can_publish: boolean
   can_force_publish: boolean
   is_published: boolean
+  version: number
   is_forced_publish: boolean
   publish_reason: string
   review_request: null | {
@@ -211,6 +213,42 @@ export interface EvaluationResult {
     status: 'pending' | 'approved' | 'rejected'
     response: string
     created_at: string
+  }
+}
+
+export interface EvaluationResultVersionItem {
+  id: number
+  version: number
+  published_by_name: string
+  created_at: string
+  snapshot: {
+    teacher_score: string | null
+    peer_score: string | null
+    ai_score: string | null
+    composite_score: string | null
+    dimension_results?: Array<{
+      dimension_id: number
+      name: string
+      weight: string
+      teacher_score: string | null
+      peer_score: string | null
+      ai_score: string | null
+      score: string | null
+    }>
+    is_complete?: boolean
+    is_provisional?: boolean
+    is_forced_publish?: boolean
+    publish_reason?: string
+    completion_blockers?: Array<{ code: string; message: string }>
+    rule_snapshot?: {
+      rule_version?: string
+      source_weights?: { teacher: string; peer: string; ai: string }
+      practice_score_policy?: string
+      practice_daily_cap?: number
+      attendance_late_weight?: string
+      partial_credit_enabled?: boolean
+      required_peer_count?: number
+    }
   }
 }
 
@@ -319,6 +357,9 @@ export const evaluationApi = {
     ),
   results: (cycleId?: number) => request<Paginated<EvaluationResult>>(
     `/evaluations/results/?page_size=100${cycleId ? `&cycle_id=${cycleId}` : ''}`,
+  ),
+  resultVersions: (resultId: number) => request<EvaluationResultVersionItem[]>(
+    `/evaluations/results/${resultId}/versions/`,
   ),
   requestReview: (resultId: number, reason: string) =>
     request<Record<string, unknown>>(`/evaluations/results/${resultId}/review-requests/`, {
