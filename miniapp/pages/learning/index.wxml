@@ -1,0 +1,46 @@
+<view class="page">
+<view class="title">课程目录</view>
+<view class="muted subtitle">按章节、任务和知识点展开学习</view>
+<picker wx:if="{{courses.length}}" range="{{courses}}" range-key="name" value="{{courseIndex}}" bindchange="changeCourse">
+<view class="course-picker">当前课程：{{courses[courseIndex].name}} <text>切换</text>
+</view>
+</picker>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<view wx:for="{{sections}}" wx:key="id" wx:for-index="si" class="card section">
+<view class="fold-title" data-index="{{si}}" bindtap="toggleSection">
+<view>
+<text class="number">{{si + 1}}</text>
+<text>{{item.title}}</text>
+</view>
+<text>{{item.expanded ? '收起' : '展开'}}</text>
+</view>
+<view wx:if="{{item.expanded}}" class="task-list">
+<view wx:for="{{item.tasks}}" wx:key="id" wx:for-item="task" wx:for-index="ti" class="task">
+<view class="task-title" data-section="{{si}}" data-task="{{ti}}" bindtap="toggleTask">
+<text>{{task.title}}</text>
+<text>{{task.expanded ? '−' : '+'}}</text>
+</view>
+<view wx:if="{{task.expanded}}">
+<view wx:for="{{task.knowledge_points}}" wx:key="id" wx:for-item="point" class="point">
+<view class="point-heading">
+<view>
+<text class="code">{{point.code}}</text>
+<text class="point-title">{{point.title}}</text>
+</view>
+<text>{{point.periods}} 课时</text>
+</view>
+<text class="content" user-select>{{point.content || '暂无知识点说明'}}</text>
+<view class="actions">
+<button size="mini" data-id="{{point.id}}" data-page="prestudy" bindtap="openPoint">预习</button>
+<button size="mini" data-id="{{point.id}}" data-page="practice" bindtap="openPoint">练习</button>
+<button size="mini" data-id="{{point.id}}" data-page="challenge" bindtap="openPoint">闯关</button>
+<button size="mini" data-id="{{point.id}}" data-page="ai" bindtap="openPoint">问 AI</button>
+</view>
+</view>
+</view>
+</view>
+</view>
+</view>
+<view wx:if="{{!loading && !sections.length}}" class="card muted empty-state">暂无已发布课程目录</view>
+</view>

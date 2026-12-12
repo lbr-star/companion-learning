@@ -1,0 +1,36 @@
+.venv/
+__pycache__/
+*.py[cod]
+db.sqlite3
+.django-secret-key
+.siliconflow-api-key
+.siliconflow-model
+.zhipu-api-key
+.zhipu-model
+.ai-provider
+.env
+.env.*
+!.env.example
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+miniapp/node_modules/
+miniapp/project.private.config.json
+miniapp/*.tsbuildinfo
+media-private/
+.runtime-locks/
+staticfiles/
+.capacity-*.sqlite3
+
+# 发布压缩包、临时构建目录与本地备份
+*.tar.gz
+.deploy-temp/
+local-backups/
+frontend/.analytics-release/
+tmp/
+
+# 本地运行日志与编辑器/笔记工具
+*.log
+.obsidian/
+.DS_Store
+Thumbs.db

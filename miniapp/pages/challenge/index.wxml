@@ -1,0 +1,132 @@
+<view class="page">
+<view class="row heading">
+<view>
+<view class="title">知识闯关</view>
+<view class="muted">解锁关卡、收集星星与积分</view>
+</view>
+<text wx:if="{{selected}}" class="back" bindtap="back">返回</text>
+</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<block wx:if="{{!selected}}">
+<view wx:for="{{campaigns}}" wx:key="id" class="campaign" data-id="{{item.id}}" bindtap="openCampaign">
+<view class="campaign-top">
+<text>LEVEL CHALLENGE</text>
+<view>★ {{item.my_stars}} · {{item.my_points}} 积分</view>
+</view>
+<view class="campaign-body">
+<view class="item-title">{{item.title}}</view>
+<text>{{item.story || '完成每一关，巩固知识点。'}}</text>
+<view class="meta">
+<text>{{item.course_name}}</text>
+<text>{{item.my_completed_levels}}/{{item.level_count}} 关</text>
+</view>
+</view>
+</view>
+<view wx:if="{{!loading && !campaigns.length}}" class="card muted empty-state">当前没有可参与的闯关</view>
+</block>
+<block wx:elif="{{!selectedLevel}}">
+<view class="card story">
+<view class="item-title">{{selected.title}}</view>
+<text>{{selected.story}}</text>
+<view class="reward">
+<text>两星 ≥ {{selected.two_star_score}}%</text>
+<text>三星 ≥ {{selected.three_star_score}}%</text>
+</view>
+</view>
+<view class="map">
+<view wx:for="{{levels}}" wx:key="id" class="level {{item.passed ? 'passed' : ''}} {{!item.unlocked ? 'locked' : ''}}" data-id="{{item.id}}" bindtap="openLevel">
+<view class="node">{{item.passed ? '✓' : item.order}}</view>
+<view class="level-copy">
+<view>{{item.title}}</view>
+<text>{{item.story || '完成本关题目'}}</text>
+<text class="small">{{item.question_count}} 题 · 及格 {{item.pass_score}}% · 不限次数 · 奖励 {{item.points_reward}} 分</text>
+</view>
+<view class="stars">{{item.stars_text}}</view>
+</view>
+</view>
+</block>
+<block wx:else>
+<view class="card intro">
+<view class="item-title">第 {{selectedLevel.order}} 关 · {{selectedLevel.title}}</view>
+<text>{{selectedLevel.story}}</text>
+</view>
+<block wx:if="{{!result}}">
+<view wx:for="{{questions}}" wx:key="id" wx:for-index="qi" class="card question">
+<view class="question-title">
+<text>{{qi + 1}}.</text>
+<text user-select>{{item.prompt}}</text>
+<text class="em">{{item.points}} 分</text>
+</view>
+<radio-group wx:if="{{item.question_type === 'single_choice' || item.question_type === 'true_false'}}" data-id="{{item.id}}" bindchange="onChoice">
+<label wx:for="{{item.options}}" wx:key="*this" wx:for-item="option" class="option">
+<radio value="{{option}}" checked="{{answers[item.id] === option}}" color="#0f9484"/>
+<text>{{option}}</text>
+</label>
+</radio-group>
+<checkbox-group wx:elif="{{item.question_type === 'multiple_choice'}}" data-id="{{item.id}}" bindchange="onMultiple">
+<label wx:for="{{item.options}}" wx:key="*this" wx:for-item="option" class="option">
+<checkbox value="{{option}}" color="#0f9484"/>
+<text>{{option}}</text>
+</label>
+</checkbox-group>
+<block wx:elif="{{item.question_type === 'programming'}}">
+<textarea class="answer code" data-id="{{item.id}}" value="{{answers[item.id]}}" maxlength="20000" placeholder="请输入 Python 代码" disabled="{{saving || runningQuestion === item.id}}" bindinput="onText" />
+<textarea class="answer trial-input" data-id="{{item.id}}" value="{{codeInputs[item.id]}}" maxlength="10000" placeholder="试运行输入（可选）" disabled="{{saving || runningQuestion === item.id}}" bindinput="onCodeInput" />
+<button class="button secondary trial-button" data-id="{{item.id}}" loading="{{runningQuestion === item.id}}" disabled="{{saving || runningQuestion > 0}}" bindtap="runCode">运行代码</button>
+<view class="small">提交后按测试用例的实际输出判分</view>
+<view wx:if="{{codeOutputs[item.id]}}" class="trial-output">
+<text>运行输出</text>
+<text class="output-text" user-select>{{codeOutputs[item.id].stdout || '无输出'}}</text>
+<block wx:if="{{codeOutputs[item.id].stderr}}">
+<text class="wrong">错误信息</text>
+<text class="output-text" user-select>{{codeOutputs[item.id].stderr}}</text>
+</block>
+</view>
+</block>
+<textarea wx:else class="answer" data-id="{{item.id}}" value="{{answers[item.id]}}" maxlength="20000" placeholder="请输入答案" bindinput="onText" />
+</view>
+<button class="button submit" loading="{{saving}}" disabled="{{saving || runningQuestion > 0}}" bindtap="submit">提交本关</button>
+</block>
+<view wx:else>
+<view class="card score">
+<text>{{result.passed ? '闯关成功' : '再试一次'}}</text>
+<text class="strong">{{result.percentage}}%</text>
+<view class="big-stars">{{result.stars_text}}</view>
+<text class="small">本次成绩 {{result.points_earned}} 积分；累计奖励按各关最佳成绩统计</text>
+</view>
+<view wx:for="{{result.result_details}}" wx:key="question_id" wx:for-index="ri" class="card result">
+<view class="question-title">
+<text>{{ri + 1}}.</text>
+<text>{{item.prompt}}</text>
+<text class="em {{item.correct ? 'right' : 'wrong'}}">{{item.correct ? '正确' : '错误'}}</text>
+</view>
+<block wx:if="{{item.question_type === 'programming'}}">
+<view>测试通过 {{item.passed_tests || 0}}/{{item.total_tests || 0}}，本题得分 {{item.awarded}}/{{item.points}}</view>
+<view wx:for="{{item.test_results}}" wx:for-item="test" wx:key="index" class="trial-output">
+<text>用例 {{test.index}} · {{test.passed ? '通过' : '未通过'}}{{test.hidden ? '（隐藏）' : ''}}</text>
+<block wx:if="{{!test.hidden}}">
+<text class="output-text" user-select>输入：{{test.input || '空'}}</text>
+<text class="output-text" user-select>期望输出：{{test.expected_output || '空'}}</text>
+<text class="output-text" user-select>实际输出：{{test.actual_output || '空'}}</text>
+<text wx:if="{{test.error}}" class="output-text wrong" user-select>错误：{{test.error}}</text>
+</block>
+</view>
+</block>
+<block wx:else>
+<view class="answer-line">
+<text>你的答案</text>
+<text>{{item.answer || '未作答'}}</text>
+</view>
+<view class="answer-line">
+<text>标准答案</text>
+<text>{{item.correct_answer}}</text>
+</view>
+</block>
+<view class="explanation">解析：{{item.explanation || '暂无解析'}}</view>
+</view>
+<button class="button secondary" bindtap="retry">再次挑战（不限次数）</button>
+</view>
+</block>
+</view>

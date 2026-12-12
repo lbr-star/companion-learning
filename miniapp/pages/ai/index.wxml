@@ -1,0 +1,64 @@
+<view class="page">
+<view class="assistant-head">
+<view class="bot">叮</view>
+<view>
+<view class="title">小叮当助手</view>
+<text>{{configured ? '已连接 · ' + model : 'AI 服务暂不可用'}}</text>
+</view>
+</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<view wx:if="{{tutoring}}" class="tutoring">
+<view class="card cause">
+<text>错题诊断</text>
+<view class="item-title">{{tutoring.practice_title}}</view>
+<text class="analysis">{{tutoring.cause_analysis}}</text>
+</view>
+<view wx:if="{{tutoring.recommended_points.length}}" class="card">
+<view class="section-title">建议复习</view>
+<view wx:for="{{tutoring.recommended_points}}" wx:key="knowledge_point_id" class="recommend">
+<text class="strong">{{item.code}} · {{item.title}}</text>
+<text>{{item.reason}}</text>
+</view>
+</view>
+<view wx:if="{{tutoring.generated_exercises.length}}" class="card">
+<view class="section-title">针对性练习</view>
+<view wx:for="{{tutoring.generated_exercises}}" wx:key="prompt" class="exercise">
+<text class="strong">{{index + 1}}. {{item.prompt}}</text>
+<text>答案：{{item.answer}}</text>
+<text>解析：{{item.explanation}}</text>
+</view>
+</view>
+<view class="card chat">
+<view class="section-title">继续追问</view>
+<view wx:for="{{followUps}}" wx:key="id" class="dialog">
+<view class="mine">{{item.question}}</view>
+<view class="theirs">{{item.answer}}</view>
+</view>
+<textarea value="{{followQuestion}}" maxlength="800" placeholder="对本次错题辅导继续提问" bindinput="onFollowQuestion"/>
+<button class="button" loading="{{sending}}" bindtap="askFollowUp">发送追问</button>
+</view>
+</view>
+<block wx:else>
+<view class="card ask">
+<picker range="{{courseOptions}}" value="{{courseIndex}}" bindchange="changeCourse">
+<view class="picker">课程：{{courseOptions[courseIndex]}}</view>
+</picker>
+<picker wx:if="{{courseIndex}}" range="{{pointOptions}}" value="{{pointIndex}}" bindchange="changePoint">
+<view class="picker">知识点：{{pointOptions[pointIndex]}}</view>
+</picker>
+<textarea value="{{question}}" maxlength="2000" placeholder="可以问课程知识、学习方法，也可以和小叮当聊聊…" bindinput="onQuestion"/>
+<button class="button" loading="{{sending}}" disabled="{{!configured}}" bindtap="ask">发送问题</button>
+</view>
+<view class="section-title history-title">最近问答</view>
+<view wx:for="{{history}}" wx:key="id" class="card interaction">
+<view class="mine">{{item.question}}</view>
+<view class="theirs">{{item.answer || '回答生成失败，请重新提问。'}}</view>
+<view wx:if="{{item.citations.length}}" class="citations">
+<text wx:for="{{item.citations}}" wx:key="knowledge_point_id">{{item.code}} · {{item.title}}</text>
+</view>
+</view>
+<view wx:if="{{!loading && !history.length}}" class="card muted empty-state">还没有问答记录，试着提出第一个问题吧。</view>
+</block>
+</view>

@@ -1,0 +1,36 @@
+{
+  "pages": [
+    "pages/login/index",
+    "pages/home/index",
+    "pages/attendance/index",
+    "pages/homework/index",
+    "pages/profile/index",
+    "pages/learning/index",
+    "pages/prestudy/index",
+    "pages/practice/index",
+    "pages/challenge/index",
+    "pages/evaluation/index",
+    "pages/ai/index",
+    "pages/progress/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "伴学小叮当",
+    "navigationBarBackgroundColor": "#f7f8fc",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f7f8fc",
+    "backgroundTextStyle": "dark"
+  },
+  "tabBar": {
+    "color": "#8a94a8",
+    "selectedColor": "#5267e8",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "list": [
+      {"pagePath":"pages/home/index","text":"首页"},
+      {"pagePath":"pages/attendance/index","text":"考勤"},
+      {"pagePath":"pages/homework/index","text":"作业"},
+      {"pagePath":"pages/profile/index","text":"我的"}
+    ]
+  },
+  "sitemapLocation": "sitemap.json"
+}

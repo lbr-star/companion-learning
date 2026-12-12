@@ -1,0 +1,33 @@
+[Unit]
+Description=Companion learning platform
+After=network-online.target mysql.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=companion
+Group=companion
+WorkingDirectory=/srv/companion/current
+EnvironmentFile=/etc/companion/companion.env
+Environment=RESOURCE_LOCK_DIR=/run/companion
+RuntimeDirectory=companion
+RuntimeDirectoryMode=0750
+ExecStart=/srv/companion/venv/bin/gunicorn -c deploy/gunicorn.conf.py config.wsgi:application
+ExecReload=/bin/kill -s HUP $MAINPID
+KillSignal=SIGQUIT
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=3
+MemoryHigh=600M
+MemoryMax=750M
+TasksMax=128
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/srv/companion/current/media-private /run/companion
+
+[Install]
+WantedBy=multi-user.target

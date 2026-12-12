@@ -1,0 +1,416 @@
+import json
+from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
+
+from accounts.models import AccountProfile
+from classes.models import Enrollment, LearningClass
+from courses.models import (
+    Course, CourseClass, CourseSection, CourseTask, KnowledgePoint,
+)
+from .models import Attempt, Practice
+from .code_executor import (
+    SandboxUnavailable, _execute_python_cases_unlocked, execute_python_cases,
+)
+from .services import _grade_programming_question, _grade_standard_question
+
+
+class StandardQuestionStrictGradingTests(SimpleTestCase):
+    def test_single_choice_requires_exact_teacher_answer(self):
+        question = SimpleNamespace(
+            question_type='single_choice', correct_answer='完整答案',
+            answer_config={}, points=Decimal('10.00'),
+        )
+
+        self.assertTrue(_grade_standard_question(question, '完整答案')[1])
+        self.assertFalse(_grade_standard_question(question, ' 完整答案')[1])
+        self.assertFalse(_grade_standard_question(question, '完整答案 ')[1])
+        self.assertFalse(_grade_standard_question(question, '完整答案\n')[1])
+
+    def test_true_false_requires_exact_teacher_answer(self):
+        question = SimpleNamespace(
+            question_type='true_false', correct_answer='正确',
+            answer_config={}, points=Decimal('10.00'),
+        )
+
+        self.assertTrue(_grade_standard_question(question, '正确')[1])
+        self.assertFalse(_grade_standard_question(question, '正确 ')[1])
+        self.assertFalse(_grade_standard_question(question, 'TRUE')[1])
+
+    def test_multiple_choice_requires_exact_option_texts(self):
+        question = SimpleNamespace(
+            question_type='multiple_choice', correct_answer='',
+            answer_config={'accepted_answers': ['选项 A', '选项 B']},
+            points=Decimal('10.00'),
+        )
+
+        self.assertTrue(_grade_standard_question(question, ['选项 B', '选项 A'])[1])
+        self.assertFalse(_grade_standard_question(question, ['选项 A', '选项 B '])[1])
+        self.assertFalse(_grade_standard_question(question, ['选项 A', '选项 B', '选项 B'])[1])
+
+    def test_code_style_short_answer_preserves_all_formatting(self):
+        standard_code = 'def add(a, b):\n    return a + b'
+        question = SimpleNamespace(
+            question_type='short_answer', correct_answer='',
+            answer_config={
+                'accepted_answers': [standard_code], 'case_sensitive': True,
+                'strict_code': True,
+            },
+            points=Decimal('10.00'),
+        )
+
+        self.assertTrue(_grade_standard_question(question, standard_code)[1])
+        self.assertFalse(_grade_standard_question(
+            question, 'def add(a, b):\n  return a + b',
+        )[1])
+        self.assertFalse(_grade_standard_question(question, f'{standard_code}\n')[1])
+        self.assertFalse(_grade_standard_question(
+            question, 'def add(a, b):\n    return A + B',
+        )[1])
+
+
+class CodeExecutorCommandTests(SimpleTestCase):
+    @patch('practice.services.execute_python_cases')
+    def test_programming_grades_result_instead_of_source_code(self, execute_python_cases):
+        question = SimpleNamespace(
+            test_cases=[{'input': '6 7\n', 'expected_output': '42\n'}],
+            points=Decimal('10.00'),
+        )
+        execute_python_cases.return_value = [
+            {'stdout': '42   \r\n\r\n', 'stderr': ''},
+        ]
+
+        source, correct, awarded, details = _grade_programming_question(
+            question,
+            'a, b = map(int, input().split())\nprint(a * b)',
+        )
+
+        self.assertTrue(correct)
+        self.assertEqual(awarded, Decimal('10.00'))
+        self.assertEqual(details['passed_tests'], 1)
+        self.assertIn('print(a * b)', source)
+
+    @override_settings(CODE_EXECUTOR_ENABLED=True, CODE_EXECUTOR_CPUS='0')
+    @patch('practice.code_executor.shutil.which', return_value='/usr/bin/docker')
+    @patch('practice.code_executor.subprocess.run')
+    def test_host_level_cpu_quota_can_replace_container_cpu_flag(self, run, _which):
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps({'results': [{'stdout': '42\n', 'stderr': ''}]})
+        run.return_value.stderr = ''
+
+        result = _execute_python_cases_unlocked(source='print(42)', cases=[{'input': ''}])
+
+        command = run.call_args.args[0]
+        self.assertNotIn('--cpus', command)
+        self.assertIn('--memory', command)
+        self.assertIn('--pids-limit', command)
+        self.assertEqual(result[0]['stdout'], '42\n')
+
+    @patch('practice.code_executor.single_process_group_slot', side_effect=PermissionError)
+    def test_resource_lock_failure_is_reported_as_sandbox_unavailable(self, _slot):
+        with self.assertRaisesMessage(
+            SandboxUnavailable, '判题服务暂时不可用，请联系管理员',
+        ):
+            execute_python_cases(source='print(42)', cases=[{'input': ''}])
+
+
+class PracticeLifecycleApiTests(TestCase):
+    def setUp(self):
+        users = get_user_model()
+        self.teacher = users.objects.create_user('practice_teacher', password='test-password')
+        self.other_teacher = users.objects.create_user('other_practice_teacher', password='test-password')
+        self.student = users.objects.create_user(
+            'practice_student', password='test-password', first_name='练习学生',
+        )
+        self.outsider = users.objects.create_user('practice_outsider', password='test-password')
+        for index, teacher in enumerate((self.teacher, self.other_teacher), start=1):
+            AccountProfile.objects.create(
+                user=teacher, role=AccountProfile.Role.TEACHER,
+                status=AccountProfile.Status.ACTIVE, teacher_number=f'PT{index:03}',
+            )
+        for index, student in enumerate((self.student, self.outsider), start=1):
+            AccountProfile.objects.create(
+                user=student, role=AccountProfile.Role.STUDENT,
+                status=AccountProfile.Status.ACTIVE, student_number=f'PS{index:03}',
+            )
+        self.learning_class = LearningClass.objects.create(
+            code='PCLS1', name='练习班', academic_year='2026-2027', owner=self.teacher,
+        )
+        Enrollment.objects.create(learning_class=self.learning_class, student=self.student)
+        self.course = Course.objects.create(code='P101', name='练习课程', teacher=self.teacher)
+        CourseClass.objects.create(course=self.course, learning_class=self.learning_class)
+        self.section = CourseSection.objects.create(course=self.course, title='项目一', order=1)
+        self.course_task = CourseTask.objects.create(
+            section=self.section, title='任务一', order=1,
+        )
+        self.point = KnowledgePoint.objects.create(
+            course=self.course, task=self.course_task, code='1.1.1',
+            title='练习知识点', is_published=True,
+        )
+
+    def post_json(self, path, data):
+        return self.client.post(path, json.dumps(data), content_type='application/json')
+
+    def patch_json(self, path, data):
+        return self.client.patch(path, json.dumps(data), content_type='application/json')
+
+    def create_practice(self, status='draft', max_attempts=2):
+        self.client.force_login(self.teacher)
+        response = self.post_json('/api/v1/practices/', {
+            'course': self.course.id,
+            'learning_class': self.learning_class.id,
+            'knowledge_point': self.point.id,
+            'title': '第一次闯关',
+            'instructions': '完成两道题',
+            'pass_score': '60.00',
+            'max_attempts': max_attempts,
+            'due_at': (timezone.now() + timedelta(days=1)).isoformat(),
+            'status': status,
+        })
+        self.assertEqual(response.status_code, 201)
+        return response.json()['data']['id']
+
+    def publish_practice(self, practice_id):
+        response = self.patch_json(
+            f'/api/v1/practices/{practice_id}/', {'status': 'published'},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def add_questions(self, practice_id):
+        choice = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'single_choice',
+            'prompt': 'Python 中的列表类型是？',
+            'options': ['list', 'dict', 'set'],
+            'correct_answer': 'list',
+            'explanation': 'list 表示列表。',
+            'points': '50.00',
+            'order': 1,
+        })
+        truth = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'true_false',
+            'prompt': '元组可以直接修改。',
+            'options': [],
+            'correct_answer': '错误',
+            'explanation': '元组不可变。',
+            'points': '50.00',
+            'order': 2,
+        })
+        self.assertEqual(choice.status_code, 201)
+        self.assertEqual(truth.status_code, 201)
+        return choice.json()['data']['id'], truth.json()['data']['id']
+
+    def test_publish_answer_auto_grade_and_pass(self):
+        practice_id = self.create_practice()
+        choice_id, truth_id = self.add_questions(practice_id)
+        self.publish_practice(practice_id)
+
+        self.client.force_login(self.student)
+        listed = self.client.get('/api/v1/practices/')
+        self.assertEqual(listed.status_code, 200)
+        self.assertTrue(listed.json()['data']['items'][0]['can_attempt'])
+        questions = self.client.get(f'/api/v1/practices/{practice_id}/questions/')
+        self.assertEqual(questions.status_code, 200)
+        self.assertNotIn('correct_answer', questions.json()['data'][0])
+
+        failed = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {str(choice_id): 'dict', str(truth_id): '错误'},
+        })
+        self.assertEqual(failed.status_code, 200)
+        self.assertEqual(failed.json()['data']['percentage'], '50.00')
+        self.assertFalse(failed.json()['data']['passed'])
+
+        passed = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {str(choice_id): 'list', str(truth_id): '错误'},
+        })
+        self.assertEqual(passed.status_code, 200)
+        self.assertEqual(passed.json()['data']['percentage'], '100.00')
+        self.assertTrue(passed.json()['data']['passed'])
+        self.assertEqual(Attempt.objects.filter(practice_id=practice_id).count(), 2)
+
+        blocked = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {str(choice_id): 'list', str(truth_id): '错误'},
+        })
+        self.assertEqual(blocked.status_code, 409)
+
+        history = self.client.get(f'/api/v1/practices/{practice_id}/attempts/')
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.json()['data']), 2)
+
+    def test_draft_and_cross_teacher_access_are_denied(self):
+        practice_id = self.create_practice(status='draft')
+        self.add_questions(practice_id)
+        self.client.force_login(self.student)
+        self.assertEqual(self.client.get('/api/v1/practices/').json()['data']['count'], 0)
+        self.assertEqual(self.client.get(f'/api/v1/practices/{practice_id}/').status_code, 404)
+
+        self.client.force_login(self.other_teacher)
+        denied = self.patch_json(
+            f'/api/v1/practices/{practice_id}/', {'title': '越权修改'},
+        )
+        self.assertEqual(denied.status_code, 404)
+
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(f'/api/v1/practices/{practice_id}/questions/').status_code, 404)
+
+    def test_invalid_question_and_unlimited_attempts(self):
+        practice_id = self.create_practice(max_attempts=1)
+        invalid = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'single_choice', 'prompt': '无效题',
+            'options': ['重复', '重复'], 'correct_answer': '重复',
+            'points': '10.00', 'order': 1,
+        })
+        self.assertEqual(invalid.status_code, 400)
+        choice_id, truth_id = self.add_questions(practice_id)
+        self.publish_practice(practice_id)
+        self.client.force_login(self.student)
+        for expected_number in range(1, 7):
+            attempt = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+                'answers': {str(choice_id): 'dict', str(truth_id): '正确'},
+            })
+            self.assertEqual(attempt.status_code, 200, attempt.content)
+            self.assertEqual(attempt.json()['data']['attempt_number'], expected_number)
+            self.assertFalse(attempt.json()['data']['passed'])
+        listed = self.client.get('/api/v1/practices/').json()['data']['items'][0]
+        self.assertEqual(listed['max_attempts'], 0)
+        self.assertEqual(listed['my_attempt_count'], 6)
+        self.assertTrue(listed['can_attempt'])
+
+    @patch('practice.services.execute_python_cases')
+    def test_complex_question_types_and_programming_partial_credit(self, execute_python_cases):
+        practice_id = self.create_practice()
+        question_payloads = [
+            {
+                'question_type': 'multiple_choice', 'prompt': '哪些是序列？',
+                'options': ['list', 'tuple', 'dict'],
+                'answer_config': {'accepted_answers': ['list', 'tuple']},
+                'correct_answer': '', 'points': '25.00', 'order': 1,
+            },
+            {
+                'question_type': 'fill_blank', 'prompt': 'Python 作者？',
+                'options': [], 'answer_config': {
+                    'accepted_answers': ['Guido van Rossum'], 'case_sensitive': False,
+                },
+                'correct_answer': '', 'points': '25.00', 'order': 2,
+            },
+            {
+                'question_type': 'short_answer', 'prompt': 'PEP 8 是什么？',
+                'options': [], 'answer_config': {
+                    'accepted_answers': ['Python 编码风格指南'], 'case_sensitive': False,
+                },
+                'correct_answer': '', 'points': '25.00', 'order': 3,
+            },
+            {
+                'question_type': 'programming', 'prompt': '读入两个整数并输出和',
+                'options': [], 'answer_config': {}, 'correct_answer': '',
+                'programming_language': 'python', 'points': '25.00', 'order': 4,
+                'test_cases': [
+                    {'input': '1 2\n', 'expected_output': '3', 'is_hidden': False},
+                    {'input': '2 3\n', 'expected_output': '5', 'is_hidden': True},
+                ],
+            },
+        ]
+        ids = []
+        for payload in question_payloads:
+            response = self.post_json(f'/api/v1/practices/{practice_id}/questions/', payload)
+            self.assertEqual(response.status_code, 201, response.content)
+            ids.append(response.json()['data']['id'])
+        self.publish_practice(practice_id)
+
+        self.client.force_login(self.student)
+        questions = self.client.get(f'/api/v1/practices/{practice_id}/questions/')
+        self.assertEqual(questions.status_code, 200)
+        self.assertNotIn('answer_config', questions.json()['data'][0])
+        self.assertNotIn('test_cases', questions.json()['data'][3])
+
+        execute_python_cases.return_value = [
+            {'stdout': '3\n', 'stderr': ''},
+            {'stdout': '4\n', 'stderr': ''},
+        ]
+        response = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {
+                str(ids[0]): ['tuple', 'list'],
+                str(ids[1]): '  GUIDO   VAN ROSSUM ',
+                str(ids[2]): 'Python 编码风格指南',
+                str(ids[3]): 'a, b = map(int, input().split())\nprint(a + b)',
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['data']['percentage'], '87.50')
+        programming = response.json()['data']['result_details'][3]
+        self.assertEqual(programming['passed_tests'], 1)
+        self.assertNotIn('expected_output', programming['test_results'][1])
+        self.assertEqual(execute_python_cases.call_count, 1)
+
+    @patch('practice.services.execute_python_cases')
+    def test_programming_submission_fails_closed_without_sandbox(self, execute_python_cases):
+        practice_id = self.create_practice()
+        response = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'programming', 'prompt': '输出 hello',
+            'options': [], 'correct_answer': '', 'answer_config': {},
+            'programming_language': 'python', 'points': '10.00', 'order': 1,
+            'test_cases': [{'input': '', 'expected_output': 'hello', 'is_hidden': True}],
+        })
+        question_id = response.json()['data']['id']
+        self.publish_practice(practice_id)
+        execute_python_cases.side_effect = SandboxUnavailable('Docker 未启动')
+        self.client.force_login(self.student)
+        result = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {str(question_id): 'print("hello")'},
+        })
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.json()['error']['code'], 'code_sandbox_unavailable')
+        self.assertFalse(Attempt.objects.filter(practice_id=practice_id).exists())
+
+    def test_publish_requires_catalog_point_and_questions_then_locks_questions(self):
+        self.client.force_login(self.teacher)
+        missing_point = self.post_json('/api/v1/practices/', {
+            'course': self.course.id,
+            'learning_class': self.learning_class.id,
+            'knowledge_point': None,
+            'title': '待完善练习',
+            'instructions': '',
+            'pass_score': '60.00',
+            'max_attempts': 2,
+            'status': 'draft',
+        })
+        self.assertEqual(missing_point.status_code, 201)
+        practice_id = missing_point.json()['data']['id']
+        no_point_publish = self.patch_json(
+            f'/api/v1/practices/{practice_id}/', {'status': 'published'},
+        )
+        self.assertEqual(no_point_publish.status_code, 400)
+        linked = self.patch_json(
+            f'/api/v1/practices/{practice_id}/', {'knowledge_point': self.point.id},
+        )
+        self.assertEqual(linked.status_code, 200)
+        no_question_publish = self.patch_json(
+            f'/api/v1/practices/{practice_id}/', {'status': 'published'},
+        )
+        self.assertEqual(no_question_publish.status_code, 400)
+
+        question_id, _ = self.add_questions(practice_id)
+        self.publish_practice(practice_id)
+        cannot_unpublish = self.patch_json(
+            f'/api/v1/courses/{self.course.id}/knowledge-points/{self.point.id}/',
+            {'is_published': False},
+        )
+        self.assertEqual(cannot_unpublish.status_code, 409)
+        self.assertEqual(cannot_unpublish.json()['error']['code'], 'knowledge_point_in_use')
+        self.client.force_login(self.student)
+        submitted = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {str(question_id): 'list'},
+        })
+        self.assertEqual(submitted.status_code, 200)
+
+        self.client.force_login(self.teacher)
+        locked = self.patch_json(
+            f'/api/v1/practices/{practice_id}/questions/{question_id}/',
+            {'prompt': '不允许修改'},
+        )
+        self.assertEqual(locked.status_code, 409)
+        self.assertEqual(locked.json()['error']['code'], 'question_locked')

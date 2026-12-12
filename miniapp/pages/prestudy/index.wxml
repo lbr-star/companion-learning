@@ -1,0 +1,62 @@
+<view class="page">
+<view class="title">知识点预习</view>
+<view class="muted subtitle">每个知识点的预习任务可折叠查看</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<block wx:if="{{!selected}}">
+<view wx:for="{{groups}}" wx:key="key" class="card group">
+<view class="group-head" data-key="{{item.key}}" bindtap="toggleGroup">
+<view>
+<view class="item-title">{{item.title}}</view>
+<text class="muted">{{item.courseName}} · {{item.completed}}/{{item.tasks.length}} 已完成</text>
+</view>
+<text class="fold">{{expandedGroup === item.key ? '收起' : '展开'}}</text>
+</view>
+<view wx:if="{{expandedGroup === item.key}}" class="task-list">
+<view wx:for="{{item.tasks}}" wx:key="id" wx:for-item="task" class="task" data-id="{{task.id}}" bindtap="openTask">
+<view>
+<text class="task-title">{{task.title}}</text>
+<text class="muted">预计 {{task.estimated_minutes}} 分钟</text>
+</view>
+<view class="progress">
+<text>{{task.my_record ? task.my_record.progress : 0}}%</text>
+<view>
+<view class="fill" style="width:{{task.my_record ? task.my_record.progress : 0}}%">
+</view>
+</view>
+</view>
+</view>
+</view>
+</view>
+<view wx:if="{{!loading && !groups.length}}" class="card muted empty-state">当前没有可预习的任务</view>
+</block>
+<view wx:else class="card detail">
+<view class="row">
+<view>
+<view class="item-title">{{selected.title}}</view>
+<text class="muted">{{selected.course_name}} · {{selected.knowledge_point_title}}</text>
+</view>
+<text class="back" bindtap="closeTask">返回</text>
+</view>
+<text class="instructions" user-select>{{selected.instructions || '请按要求完成预习。'}}</text>
+<view wx:if="{{selected.resource_url}}" class="resource" bindtap="copyResource">复制学习资料链接</view>
+<view class="field">
+<text>学习进度：{{progress}}%</text>
+<slider value="{{progress}}" min="0" max="100" step="10" activeColor="#4058d6" bindchange="onProgress" />
+</view>
+<view class="field">
+<text>学习笔记</text>
+<textarea value="{{learningNote}}" maxlength="5000" placeholder="记录重点、例子和自己的理解" bindinput="onNote" />
+</view>
+<view class="field">
+<text>仍有疑问</text>
+<textarea value="{{question}}" maxlength="2000" placeholder="写下想问老师或 AI 的问题" bindinput="onQuestion" />
+</view>
+<picker range="{{difficultyOptions}}" value="{{difficulty}}" bindchange="onDifficulty">
+<view class="picker">学习难度：{{difficultyOptions[difficulty]}}</view>
+</picker>
+<button wx:if="{{selected.can_update}}" class="button" loading="{{saving}}" bindtap="save">保存预习记录</button>
+<view wx:else class="notice">该预习任务已关闭，不能再修改</view>
+</view>
+</view>

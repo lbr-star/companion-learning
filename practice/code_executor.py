@@ -1,0 +1,139 @@
+import json
+import shutil
+import subprocess
+import uuid
+
+from django.conf import settings
+from core.resource_locks import ResourceBusy, single_process_group_slot
+
+
+class SandboxUnavailable(RuntimeError):
+    pass
+
+
+class CodeExecutionError(RuntimeError):
+    pass
+
+
+class CodeExecutorBusy(RuntimeError):
+    pass
+
+
+_CONTAINER_RUNNER = r'''
+import contextlib
+import io
+import json
+import sys
+import traceback
+
+payload = json.loads(sys.stdin.read())
+compiled = compile(payload["source"], "submission.py", "exec")
+results = []
+for case in payload.get("cases", []):
+    stdin = io.StringIO(case.get("input", ""))
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            old_stdin = sys.stdin
+            sys.stdin = stdin
+            try:
+                exec(compiled, {"__name__": "__main__"})
+            finally:
+                sys.stdin = old_stdin
+    except BaseException:
+        traceback.print_exc(limit=3, file=stderr)
+    results.append({"stdout": stdout.getvalue(), "stderr": stderr.getvalue()})
+print(json.dumps({"results": results}, ensure_ascii=False))
+'''
+
+
+def _docker_command():
+    command = getattr(settings, 'CODE_EXECUTOR_COMMAND', 'docker')
+    resolved = shutil.which(command)
+    if not resolved:
+        raise SandboxUnavailable('未找到 Docker，编程题判题环境不可用')
+    return resolved
+
+
+def _execute_python_cases_unlocked(*, source, cases):
+    if not getattr(settings, 'CODE_EXECUTOR_ENABLED', True):
+        raise SandboxUnavailable('编程题判题环境未启用')
+    if not isinstance(source, str) or not source.strip():
+        raise CodeExecutionError('请提交 Python 代码')
+    if len(source) > getattr(settings, 'CODE_EXECUTOR_MAX_SOURCE_CHARS', 20000):
+        raise CodeExecutionError('代码长度超过限制')
+
+    image = getattr(settings, 'CODE_EXECUTOR_IMAGE', 'python:3.12-alpine')
+    cpu_limit = str(getattr(settings, 'CODE_EXECUTOR_CPUS', '0.5')).strip().lower()
+    timeout = getattr(settings, 'CODE_EXECUTOR_TOTAL_TIMEOUT', 8)
+    output_limit = getattr(settings, 'CODE_EXECUTOR_MAX_OUTPUT_CHARS', 8000)
+    docker = _docker_command()
+    container_name = f'companion-judge-{uuid.uuid4().hex}'
+    resource_limits = ['--memory', '64m', '--pids-limit', '64']
+    if cpu_limit not in {'', '0', 'none', 'off'}:
+        resource_limits.extend(['--cpus', cpu_limit])
+    command = [
+        docker, 'run', '--rm', '--name', container_name,
+        '--network', 'none', '--read-only',
+        *resource_limits,
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--user', '65534:65534', '--workdir', '/tmp',
+        '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m',
+        '-i', image, 'python', '-I', '-S', '-c', _CONTAINER_RUNNER,
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            input=json.dumps({'source': source, 'cases': cases}, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        subprocess.run(
+            [docker, 'kill', container_name], capture_output=True, timeout=3, check=False,
+        )
+        raise CodeExecutionError('运行超时') from exc
+    except OSError as exc:
+        raise SandboxUnavailable('无法连接编程题判题环境') from exc
+
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        if 'docker daemon' in detail.lower() or 'pipe' in detail.lower():
+            raise SandboxUnavailable('Docker 未启动，编程题判题环境不可用')
+        raise CodeExecutionError((detail or '容器执行失败')[:output_limit])
+    try:
+        result = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise CodeExecutionError('判题容器返回了无效结果') from exc
+    raw_results = result.get('results')
+    if not isinstance(raw_results, list) or len(raw_results) != len(cases):
+        raise CodeExecutionError('判题容器返回的测试结果数量异常')
+    if not all(isinstance(item, dict) for item in raw_results):
+        raise CodeExecutionError('判题容器返回了无效测试结果')
+    return [
+        {
+            'stdout': str(item.get('stdout', ''))[:output_limit],
+            'stderr': str(item.get('stderr', ''))[:output_limit],
+        }
+        for item in raw_results
+    ]
+
+
+def execute_python_cases(*, source, cases):
+    wait_seconds = getattr(settings, 'CODE_EXECUTOR_QUEUE_WAIT', 1)
+    try:
+        with single_process_group_slot('code-executor', timeout=wait_seconds):
+            return _execute_python_cases_unlocked(source=source, cases=cases)
+    except ResourceBusy as exc:
+        raise CodeExecutorBusy('判题服务繁忙，请稍后重试') from exc
+    except OSError as exc:
+        raise SandboxUnavailable('判题服务暂时不可用，请联系管理员') from exc
+
+
+def execute_python(*, source, stdin):
+    return execute_python_cases(source=source, cases=[{'input': stdin}])[0]

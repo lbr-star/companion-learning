@@ -1,0 +1,45 @@
+<view class="page">
+<view class="row heading">
+<view>
+<view class="title">考勤记录</view>
+<view class="muted">签到、请假与处理结果</view>
+</view>
+<button class="scan-mini" bindtap="scan">扫码</button>
+</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<view wx:for="{{items}}" wx:key="id" class="card attendance-item">
+<view class="row">
+<view>
+<view class="item-title">{{item.title}}</view>
+<view class="muted">{{item.course_name}} · {{item.learning_class_name}}</view>
+</view>
+<view class="badge">{{item.status_label}}</view>
+</view>
+<view class="divider">
+</view>
+<view class="muted">{{item.starts_text}} 至 {{item.ends_text}}</view>
+<view wx:if="{{item.my_record}}" class="result">{{item.my_record.status_label}} · {{item.my_record.check_in_channel_label}}</view>
+<view wx:if="{{item.my_record && item.my_record.badge_award}}" class="award-mini">🏅 {{item.my_record.badge_award.title}} · 按时到课，继续保持</view>
+<view wx:if="{{item.my_record && item.my_record.care_delivery}}" class="care-mini">
+<view class="item-title">本节课关怀提醒</view>
+<view>{{item.my_record.care_delivery.message}}</view>
+<view wx:for="{{item.my_record.care_delivery.knowledge_points_snapshot}}" wx:key="id" wx:for-item="point" class="care-mini-point"><text>{{point.code}} · {{point.title}}</text><view>{{point.content || '请进入课程目录查看知识点详情。'}}</view></view>
+</view>
+<view wx:if="{{!item.my_record && item.my_leave}}" class="result">请假{{item.my_leave.status_label}}</view>
+<button wx:if="{{!item.my_record && item.status !== 'closed' && (!item.my_leave || item.my_leave.status !== 'approved')}}" class="button secondary leave" data-id="{{item.id}}" bindtap="openLeave">申请请假</button>
+</view>
+<view wx:if="{{!loading && !items.length}}" class="card muted empty-state">暂无考勤记录</view>
+<view wx:if="{{leaveSessionId}}" class="mask">
+<view class="card dialog">
+<view class="item-title">请假申请</view>
+<view class="field">
+<text>请假原因</text>
+<textarea value="{{reason}}" maxlength="1000" bindinput="onReason" />
+</view>
+<button class="button" bindtap="submitLeave">提交申请</button>
+<button class="button secondary" bindtap="cancelLeave">取消</button>
+</view>
+</view>
+</view>

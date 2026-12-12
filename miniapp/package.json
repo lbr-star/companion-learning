@@ -1,0 +1,7 @@
+{
+  "name": "companion-miniapp",
+  "private": true,
+  "devDependencies": {
+    "miniprogram-api-typings": "^4.0.1"
+  }
+}
