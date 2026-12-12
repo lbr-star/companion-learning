@@ -1,0 +1,93 @@
+<view class="page">
+<view class="row">
+<view>
+<view class="title">正式练习</view>
+<view class="muted subtitle">支持选择、判断、填空、简答和编程题</view>
+</view>
+<text wx:if="{{selected}}" class="back" bindtap="back">返回列表</text>
+</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<block wx:if="{{!selected}}">
+<view wx:for="{{items}}" wx:key="id" class="card practice" data-id="{{item.id}}" bindtap="open">
+<view class="row">
+<view>
+<view class="item-title">{{item.title}}</view>
+<text class="muted">{{item.course_name}} · {{item.knowledge_point_title || '综合练习'}}</text>
+</view>
+<view class="badge">{{item.question_count}} 题</view>
+</view>
+<view class="meta">
+<text>及格 {{item.pass_score}}%</text>
+<text>已尝试 {{item.my_attempt_count}} 次 · 不限次数</text>
+</view>
+<view wx:if="{{item.my_latest_attempt}}" class="latest">最近成绩 {{item.my_latest_attempt.percentage}}% · {{item.my_latest_attempt.passed ? '已通过' : '未通过'}}</view>
+</view>
+<view wx:if="{{!loading && !items.length}}" class="card muted empty-state">当前没有可完成的练习</view>
+</block>
+<block wx:else>
+<view class="card intro">
+<view class="item-title">{{selected.title}}</view>
+<text class="muted">{{selected.instructions || '请独立完成后提交。'}}</text>
+<view class="meta">
+<text>及格 {{selected.pass_score}}%</text>
+<text>作答次数不限</text>
+</view>
+</view>
+<block wx:if="{{!result}}">
+<view wx:for="{{questions}}" wx:key="id" wx:for-index="qi" class="card question">
+<view class="question-title">
+<text>{{qi + 1}}.</text>
+<text user-select>{{item.prompt}}</text>
+<text class="em">{{item.points}} 分</text>
+</view>
+<radio-group wx:if="{{item.question_type === 'single_choice' || item.question_type === 'true_false'}}" data-id="{{item.id}}" bindchange="onChoice">
+<label wx:for="{{item.options}}" wx:key="*this" wx:for-item="option" class="option">
+<radio value="{{option}}" checked="{{answers[item.id] === option}}" color="#4058d6"/>
+<text>{{option}}</text>
+</label>
+</radio-group>
+<checkbox-group wx:elif="{{item.question_type === 'multiple_choice'}}" data-id="{{item.id}}" bindchange="onMultiple">
+<label wx:for="{{item.options}}" wx:key="*this" wx:for-item="option" class="option">
+<checkbox value="{{option}}" color="#4058d6"/>
+<text>{{option}}</text>
+</label>
+</checkbox-group>
+<textarea wx:else class="answer {{item.question_type === 'programming' ? 'code' : ''}}" data-id="{{item.id}}" value="{{answers[item.id]}}" maxlength="20000" placeholder="{{item.question_type === 'programming' ? '请输入完整代码' : '请输入答案'}}" bindinput="onText" />
+</view>
+<button class="button submit" loading="{{saving}}" disabled="{{!selected.can_attempt}}" bindtap="submit">提交练习</button>
+<view wx:if="{{!selected.can_attempt}}" class="notice">练习已关闭、已截止或已经通过</view>
+</block>
+<view wx:else>
+<view class="card score {{result.passed ? 'passed' : 'failed'}}">
+<text>{{result.passed ? '练习通过' : '继续加油'}}</text>
+<text class="strong">{{result.percentage}}%</text>
+<text class="small">{{result.score}} / {{result.total_score}} 分</text>
+</view>
+<view wx:for="{{result.result_details}}" wx:key="question_id" wx:for-index="ri" class="card result">
+<view class="question-title">
+<text>{{ri + 1}}.</text>
+<text>{{item.prompt}}</text>
+<text class="em {{item.correct ? 'right' : 'wrong'}}">{{item.correct ? '正确' : '错误'}}</text>
+</view>
+<view class="answer-line">
+<text>你的答案</text>
+<text user-select>{{item.answer || '未作答'}}</text>
+</view>
+<view class="answer-line">
+<text>标准答案</text>
+<text user-select>{{item.correct_answer}}</text>
+</view>
+<view wx:if="{{item.test_results && item.test_results.length}}" class="tests">
+<view wx:for="{{item.test_results}}" wx:key="index" wx:for-item="test">测试 {{test.index}}：{{test.passed ? '通过' : '未通过'}}{{test.hidden ? '（隐藏用例）' : ''}}</view>
+</view>
+<view class="explanation">解析：{{item.explanation || '暂无解析'}}</view>
+</view>
+<view class="result-actions">
+<button wx:if="{{!result.passed}}" class="button secondary" bindtap="retry">再次练习</button>
+<button wx:if="{{!result.passed}}" class="button" bindtap="askAi">AI 错题辅导</button>
+</view>
+</view>
+</block>
+</view>

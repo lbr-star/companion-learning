@@ -1,0 +1,116 @@
+<view class="page">
+<view class="title">学生评价</view>
+<view class="muted subtitle">匿名互评、综合评价结果与复核申请</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<picker wx:if="{{cycles.length}}" range="{{cycles}}" range-key="title" value="{{cycleIndex}}" bindchange="changeCycle">
+<view class="cycle-picker">评价周期：{{selectedCycle.title}} <text>切换</text>
+</view>
+</picker>
+<view wx:if="{{selectedCycle && selectedCycle.status === 'open'}}" class="card peer">
+<view class="row">
+<view>
+<view class="item-title">学生互评</view>
+<text class="muted">需完成 {{selectedCycle.required_peer_count}} 份，已提交 {{submissions.length}} 份</text>
+</view>
+<view class="badge">进行中</view>
+</view>
+<view wx:if="{{!target}}" class="lookup">
+<input value="{{targetNumber}}" maxlength="32" placeholder="输入同学学号" bindinput="onTargetNumber"/>
+<button class="button" loading="{{saving}}" bindtap="findTarget">查找同学</button>
+</view>
+<view wx:else>
+<view class="target">
+<text>评价对象</text>
+<text class="strong">{{target.student_name}}</text>
+<text class="small">学号 {{target.student_number}}</text>
+</view>
+<view wx:for="{{scoreRows}}" wx:key="id" wx:for-index="si" class="dimension">
+<view class="row">
+<text class="strong">{{item.name}}</text>
+<text>满分 {{item.max_score}}</text>
+</view>
+<input type="digit" value="{{item.score}}" data-index="{{si}}" placeholder="分数" bindinput="onScore"/>
+<input value="{{item.comment}}" data-index="{{si}}" maxlength="1000" placeholder="具体、友善的反馈（选填）" bindinput="onComment"/>
+</view>
+<view class="field">
+<text>综合评价</text>
+<textarea value="{{overallComment}}" maxlength="3000" placeholder="写下对同学有帮助的建议" bindinput="onOverall"/>
+</view>
+<view class="actions">
+<button class="button secondary" bindtap="cancelTarget">取消</button>
+<button class="button" loading="{{saving}}" bindtap="savePeer">提交匿名互评</button>
+</view>
+</view>
+</view>
+<view wx:if="{{selectedCycle && selectedCycle.status !== 'open' && !results.length}}" class="card muted empty-state">老师正在汇总评价，结果发布后会显示在这里。</view>
+<view wx:for="{{results}}" wx:key="id" class="result-card">
+<view class="result-head">
+<view>
+<text>已发布 · 第 {{item.version}} 版</text>
+<view>{{item.cycle_title}}</view>
+<text class="small">{{item.course_name}} · {{item.learning_class_name}}</text>
+</view>
+<view class="total">
+<text>综合评价</text>
+<text class="strong">{{item.composite_score || '—'}}</text>
+</view>
+</view>
+<view class="source">
+<view>
+<text>教师</text>
+<text class="strong">{{item.teacher_score || '—'}}</text>
+</view>
+<view>
+<text>互评</text>
+<text class="strong">{{item.peer_score || '—'}}</text>
+</view>
+<view>
+<text>小叮当</text>
+<text class="strong">{{item.ai_score || '—'}}</text>
+</view>
+</view>
+<view class="dimensions">
+<view wx:for="{{item.dimension_results}}" wx:key="dimension_id" wx:for-item="dimension">
+<view class="row">
+<text>{{dimension.name}}</text>
+<text class="strong">{{dimension.score || '—'}} 分</text>
+</view>
+<view class="bar">
+<view class="fill" style="width:{{dimension.score || 0}}%">
+</view>
+</view>
+</view>
+</view>
+<view class="feedback">
+<view>
+<text class="strong">教师评价</text>
+<text wx:for="{{item.comments.teacher}}" wx:key="*this">{{item}}</text>
+<text wx:if="{{!item.comments.teacher.length}}" class="muted">暂无文字评价</text>
+</view>
+<view>
+<text class="strong">匿名互评</text>
+<text wx:for="{{item.comments.peer}}" wx:key="*this">{{item}}</text>
+<text wx:if="{{!item.comments.peer.length}}" class="muted">暂无文字评价</text>
+</view>
+<view>
+<text class="strong">小叮当建议</text>
+<text wx:for="{{item.comments.ai}}" wx:key="*this">{{item}}</text>
+<text wx:if="{{!item.comments.ai.length}}" class="muted">暂无建议</text>
+</view>
+</view>
+<view class="review">
+<view wx:if="{{item.review_request}}">
+<text class="strong">复核状态：{{item.review_request.status}}</text>
+<text>{{item.review_request.reason}}</text>
+<text wx:if="{{item.review_request.response}}">老师回复：{{item.review_request.response}}</text>
+</view>
+<view wx:else>
+<textarea data-id="{{item.id}}" maxlength="3000" placeholder="对结果有疑问？填写具体复核理由" bindinput="onReviewReason"/>
+<button class="button secondary" data-id="{{item.id}}" loading="{{saving}}" bindtap="requestReview">提交复核</button>
+</view>
+</view>
+</view>
+<view wx:if="{{!loading && !cycles.length && !results.length}}" class="card muted empty-state">暂无评价周期和评价结果</view>
+</view>

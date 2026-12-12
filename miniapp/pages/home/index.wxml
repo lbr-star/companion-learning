@@ -1,0 +1,66 @@
+<view class="page">
+<view class="hero">
+<view class="hero-copy">
+<view class="hello">HELLO · 今日学习</view>
+<view class="hero-name">{{user.display_name || '同学'}}，你好</view>
+<view class="hero-desc">每天进步一点，知识就会连成星河。</view>
+</view>
+<view class="mascot"><text>叮</text></view>
+</view>
+<button class="scan" bindtap="scan">
+<view class="scan-icon">⌗</view>
+<view class="scan-copy"><view>扫码签到</view><text>扫描课堂动态二维码</text></view>
+<text class="scan-arrow">›</text>
+</button>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{attendanceOutcome && attendanceOutcome.badge_award}}" class="care-card award-card">
+<view class="care-icon">🏅</view>
+<view><view class="care-title">{{attendanceOutcome.badge_award.title}}</view><text>按时到课，继续保持！</text></view>
+</view>
+<view wx:if="{{attendanceOutcome && attendanceOutcome.care_delivery}}" class="care-card late-care-card">
+<view class="care-title">本节课关怀提醒</view>
+<view class="care-copy">{{attendanceOutcome.care_delivery.message}}</view>
+<view wx:for="{{attendanceOutcome.care_delivery.knowledge_points_snapshot}}" wx:key="id" class="care-point">
+<view>{{item.code}} · {{item.title}}</view>
+<text>{{item.content || '请进入课程目录查看知识点详情。'}}</text>
+</view>
+</view>
+<view class="section-heading"><view><text>学习路径</text><text>按顺序完成，学习更扎实</text></view><view class="section-tag">TODAY</view></view>
+<view class="journey">
+<view class="journey-card preview" data-page="prestudy" bindtap="openModule"><view class="journey-step">01</view><view class="journey-icon">预</view><view class="journey-name">知识预习</view><text>课前先了解</text></view>
+<view class="journey-line"></view>
+<view class="journey-card exercise" data-page="practice" bindtap="openModule"><view class="journey-step">02</view><view class="journey-icon">练</view><view class="journey-name">正式练习</view><text>答题看解析</text></view>
+<view class="journey-line"></view>
+<view class="journey-card challenge" data-page="challenge" bindtap="openModule"><view class="journey-step">03</view><view class="journey-icon">闯</view><view class="journey-name">知识闯关</view><text>赢星星积分</text></view>
+</view>
+<view class="section-heading tools-heading"><view><text>学习工具</text><text>你的随身学习工作台</text></view></view>
+<view class="grid">
+<view class="card shortcut wide" data-page="learning" bindtap="openModule"><view class="icon purple">课</view><view class="shortcut-copy"><view>课程目录</view><text>浏览章节、任务与知识点</text></view><text class="arrow">›</text></view>
+<view class="card shortcut" data-page="evaluation" bindtap="openModule">
+<view class="icon rose">评</view>
+<view>学生评价</view>
+<text>互评与结果</text>
+</view>
+<view class="card shortcut" data-page="progress" bindtap="openModule">
+<view class="icon blue">势</view>
+<view>成长档案</view>
+<text>进度与趋势</text>
+</view>
+<view class="card shortcut" data-page="ai" bindtap="openModule">
+<view class="icon violet">AI</view>
+<view>小叮当助手</view>
+<text>问答与辅导</text>
+</view>
+<view class="card shortcut" bindtap="homework">
+<view class="icon green">文</view>
+<view>我的作业</view>
+<text>提交与成绩</text>
+</view>
+<view class="card shortcut" bindtap="attendance">
+<view class="icon purple">✓</view>
+<view>考勤记录</view>
+<text>签到与请假</text>
+</view>
+</view>
+</view>

@@ -1,0 +1,119 @@
+<view class="page">
+<view class="title">个人成长档案</view>
+<view class="muted subtitle">汇总预习、练习、闯关、考勤和评价表现</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{loading}}" class="card muted loading">正在整理学习数据…</view>
+<block wx:if="{{profile}}">
+<view class="profile card">
+<view class="avatar">{{profile.initial}}</view>
+<view>
+<view class="item-title">{{profile.student.name}}</view>
+<text class="muted">{{profile.student.student_number}}</text>
+</view>
+</view>
+<view class="summary">
+<view>
+<text>最新综合评价</text>
+<text class="strong">{{profile.summary.latest_composite_score !== null ? profile.summary.latest_composite_score : '—'}}</text>
+<text class="small">{{profile.summary.evaluation_cycle_count}} 个周期</text>
+</view>
+<view>
+<text>预习完成率</text>
+<text class="strong">{{profile.summary.preview_completion_rate}}%</text>
+<text class="small">{{profile.summary.preview_completed_count}}/{{profile.summary.preview_task_count}} 项</text>
+</view>
+<view>
+<text>闯关进度</text>
+<text class="strong">{{profile.summary.challenge_completed_levels}}/{{profile.summary.challenge_level_count}}</text>
+<text class="small">★ {{profile.summary.challenge_stars}} · {{profile.summary.challenge_points}} 分</text>
+</view>
+<view>
+<text>互评平均分</text>
+<text class="strong">{{profile.summary.peer_average !== null ? profile.summary.peer_average : '—'}}</text>
+<text class="small">收到 {{profile.summary.peer_received_count}} 份</text>
+</view>
+</view>
+<view wx:if="{{overview}}" class="card">
+<view class="section-title">学习表现总览</view>
+<view class="metrics">
+<view>
+<text>作业完成</text>
+<text class="strong">{{overview.summary.homework_completion_rate}}%</text>
+</view>
+<view>
+<text>练习通过</text>
+<text class="strong">{{overview.summary.practice_pass_rate}}%</text>
+</view>
+<view>
+<text>出勤率</text>
+<text class="strong">{{overview.summary.attendance_rate}}%</text>
+</view>
+<view>
+<text>评价均分</text>
+<text class="strong">{{overview.summary.evaluation_average}}</text>
+</view>
+</view>
+</view>
+<view class="card trend">
+<view class="section-title">综合评价趋势</view>
+<view wx:for="{{evaluation}}" wx:key="occurred_at" class="trend-row">
+<view class="row">
+<text>{{item.label}}</text>
+<text class="strong">{{item.value}}</text>
+</view>
+<view class="bar">
+<view class="fill" style="width:{{item.width}}%">
+</view>
+</view>
+<text class="small">{{item.course_name}} · 教师 {{item.teacher || '—'}} · 互评 {{item.peer || '—'}} · AI {{item.ai || '—'}}</text>
+</view>
+<text wx:if="{{!evaluation.length}}" class="muted">暂无已发布评价</text>
+</view>
+<view class="card trend">
+<view class="section-title">预习投入趋势</view>
+<view wx:for="{{prestudy}}" wx:key="occurred_at" class="trend-row">
+<view class="row">
+<text>{{item.label}}</text>
+<text class="strong">{{item.value}}</text>
+</view>
+<view class="bar prestudy">
+<view class="fill" style="width:{{item.width}}%">
+</view>
+</view>
+<text class="small">{{item.course_name}} · {{item.duration_minutes}} 分钟</text>
+</view>
+<text wx:if="{{!prestudy.length}}" class="muted">暂无预习记录</text>
+</view>
+<view class="card trend">
+<view class="section-title">闯关成长趋势</view>
+<view wx:for="{{challenge}}" wx:key="occurred_at" class="trend-row">
+<view class="row">
+<text>{{item.label}}</text>
+<text class="strong">{{item.value}}</text>
+</view>
+<view class="bar challenge">
+<view class="fill" style="width:{{item.width}}%">
+</view>
+</view>
+<text class="small">★ {{item.stars}} · 累计 {{item.cumulative_points}} 积分</text>
+</view>
+<text wx:if="{{!challenge.length}}" class="muted">暂无闯关记录</text>
+</view>
+<view class="card trend">
+<view class="section-title">学生互评趋势</view>
+<view wx:for="{{peer}}" wx:key="occurred_at" class="trend-row">
+<view class="row">
+<text>{{item.label}}</text>
+<text class="strong">{{item.value}}</text>
+</view>
+<view class="bar peer">
+<view class="fill" style="width:{{item.width}}%">
+</view>
+</view>
+<text class="small">收到 {{item.received_count}} 份有效互评</text>
+</view>
+<text wx:if="{{!peer.length}}" class="muted">暂无互评记录</text>
+</view>
+</block>
+<view wx:if="{{!loading && !profile}}" class="card muted empty-state">暂无可展示的个人成长数据</view>
+</view>

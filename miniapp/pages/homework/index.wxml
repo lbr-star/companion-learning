@@ -1,0 +1,47 @@
+<view class="page">
+<view class="title">我的作业</view>
+<view class="muted subtitle">查看要求、提交答案、查看教师反馈</view>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+<view wx:if="{{message}}" class="success">{{message}}</view>
+<view wx:if="{{loading}}" class="card muted loading">加载中…</view>
+<block wx:if="{{!selected}}">
+<view wx:for="{{items}}" wx:key="id" class="card homework-item" data-id="{{item.id}}" bindtap="open">
+<view class="row">
+<view class="item-title">{{item.title}}</view>
+<view class="badge">{{item.state_text}}</view>
+</view>
+<view class="muted course">{{item.course_name}} · {{item.learning_class_name}}</view>
+<view class="divider">
+</view>
+<view class="row muted">
+<text>截止 {{item.due_text}}</text>
+<text>{{item.my_submission && item.my_submission.status === 'graded' ? item.my_submission.score + ' 分' : ''}}</text>
+</view>
+</view>
+<view wx:if="{{!loading && !items.length}}" class="card muted empty-state">暂无可访问的作业</view>
+</block>
+<view wx:else class="card detail">
+<view class="row">
+<view class="item-title">{{selected.title}}</view>
+<text class="back" bindtap="back">返回</text>
+</view>
+<view class="muted course">{{selected.course_name}} · 截止 {{selected.due_text}}</view>
+<view class="description">{{selected.description}}</view>
+<view wx:if="{{selected.my_submission && selected.my_submission.status === 'graded'}}" class="grade">
+<view>得分 {{selected.my_submission.score}} / {{selected.max_score}}</view>
+<text>{{selected.my_submission.feedback || '教师未填写评语'}}</text>
+</view>
+<view wx:if="{{selected.my_submission && selected.my_submission.attachment}}" class="attachment" bindtap="openAttachment">查看当前附件：{{selected.my_submission.attachment.name}}</view>
+<view wx:if="{{selected.can_submit}}" class="field">
+<text>我的答案</text>
+<textarea value="{{content}}" maxlength="10000" placeholder="填写文本答案" bindinput="onContent" />
+<button class="button secondary file-button" bindtap="chooseFile">{{selectedFile ? '已选择：' + selectedFile.name : '选择附件（最大 10 MB）'}}</button>
+<button class="button" loading="{{submitting}}" bindtap="submit">{{selected.my_submission ? '更新提交' : '提交作业'}}</button>
+</view>
+<view wx:elif="{{selected.my_submission}}" class="submitted">
+<view>我的提交</view>
+<text>{{selected.my_submission.content || '未填写文本答案'}}</text>
+</view>
+<view wx:else class="notice">作业已关闭且你尚未提交</view>
+</view>
+</view>

@@ -1,0 +1,26 @@
+<view class="login-page">
+<view class="brand">
+<view class="logo">叮</view>
+<view class="title">伴学小叮当</view>
+<view class="muted">学生微信端</view>
+</view>
+<view class="card">
+<view wx:if="{{loading}}" class="muted">正在连接微信账号…</view>
+<block wx:else>
+<view wx:if="{{bindTicket}}">
+<view class="section-title">首次使用，请绑定学生账号</view>
+<view class="field">
+<text>用户名</text>
+<input value="{{username}}" placeholder="网站登录用户名" bindinput="onUsername" />
+</view>
+<view class="field">
+<text>密码</text>
+<input value="{{password}}" password placeholder="网站登录密码" bindinput="onPassword" />
+</view>
+<button class="button" loading="{{submitting}}" bindtap="bindAccount">绑定并登录</button>
+</view>
+<button wx:else class="button" bindtap="wechatLogin">重新连接</button>
+<view wx:if="{{error}}" class="notice">{{error}}</view>
+</block>
+</view>
+</view>
