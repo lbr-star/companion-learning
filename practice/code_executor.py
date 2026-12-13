@@ -66,11 +66,14 @@ def _execute_python_cases_unlocked(*, source, cases):
 
     image = getattr(settings, 'CODE_EXECUTOR_IMAGE', 'python:3.12-alpine')
     cpu_limit = str(getattr(settings, 'CODE_EXECUTOR_CPUS', '0.5')).strip().lower()
+    memory_limit = str(getattr(settings, 'CODE_EXECUTOR_MEMORY', '64m')).strip() or '64m'
+    pids_limit = str(getattr(settings, 'CODE_EXECUTOR_PIDS_LIMIT', '64')).strip() or '64'
+    tmpfs_size = str(getattr(settings, 'CODE_EXECUTOR_TMPFS_SIZE', '32m')).strip() or '32m'
     timeout = getattr(settings, 'CODE_EXECUTOR_TOTAL_TIMEOUT', 8)
     output_limit = getattr(settings, 'CODE_EXECUTOR_MAX_OUTPUT_CHARS', 8000)
     docker = _docker_command()
     container_name = f'companion-judge-{uuid.uuid4().hex}'
-    resource_limits = ['--memory', '64m', '--pids-limit', '64']
+    resource_limits = ['--memory', memory_limit, '--pids-limit', pids_limit]
     if cpu_limit not in {'', '0', 'none', 'off'}:
         resource_limits.extend(['--cpus', cpu_limit])
     command = [
@@ -79,8 +82,13 @@ def _execute_python_cases_unlocked(*, source, cases):
         *resource_limits,
         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
         '--user', '65534:65534', '--workdir', '/tmp',
-        '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m',
-        '-i', image, 'python', '-I', '-S', '-c', _CONTAINER_RUNNER,
+        '--tmpfs', f'/tmp:rw,noexec,nosuid,size={tmpfs_size}',
+        '-e', 'OPENBLAS_NUM_THREADS=1',
+        '-e', 'OMP_NUM_THREADS=1',
+        '-e', 'MKL_NUM_THREADS=1',
+        '-e', 'NUMEXPR_NUM_THREADS=1',
+        '-e', 'MPLCONFIGDIR=/tmp/matplotlib',
+        '-i', image, 'python', '-I', '-c', _CONTAINER_RUNNER,
     ]
     try:
         completed = subprocess.run(

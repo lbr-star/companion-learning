@@ -1,10 +1,9 @@
-from django.conf import settings
 from rest_framework import serializers
 
 from courses.models import CourseClass
 from courses.selectors import manageable_courses
 from courses.serializers import catalog_path_data
-from practice.serializers import validate_question_payload
+from practice.serializers import RunCodeSerializer, validate_question_payload
 from .services import levels_ready_for_publication
 from .models import (
     ChallengeAttempt, ChallengeBadgeAward, ChallengeCampaign, ChallengeLevel, ChallengeQuestion,
@@ -173,11 +172,16 @@ class ChallengeLevelSerializer(serializers.ModelSerializer):
 
 
 class ChallengeQuestionSerializer(serializers.ModelSerializer):
+    starter_code = serializers.CharField(
+        required=False, allow_blank=True, trim_whitespace=False, default='',
+    )
+
     class Meta:
         model = ChallengeQuestion
         fields = (
             'id', 'level_id', 'question_type', 'prompt', 'options', 'correct_answer',
-            'answer_config', 'test_cases', 'programming_language', 'explanation', 'points', 'order',
+            'answer_config', 'test_cases', 'programming_language', 'starter_code',
+            'explanation', 'points', 'order',
         )
         read_only_fields = ('level_id',)
 
@@ -192,25 +196,15 @@ class StudentChallengeQuestionSerializer(serializers.ModelSerializer):
         model = ChallengeQuestion
         fields = (
             'id', 'question_type', 'prompt', 'options', 'programming_language',
-            'answer_format', 'points', 'order',
+            'starter_code', 'answer_format', 'points', 'order',
         )
 
     def get_answer_format(self, obj):
         return 'code' if obj.answer_config.get('strict_code', False) else 'text'
 
 
-class ChallengeRunCodeSerializer(serializers.Serializer):
-    source = serializers.CharField(trim_whitespace=False)
-    stdin = serializers.CharField(
-        required=False, default='', allow_blank=True, trim_whitespace=False, max_length=10000,
-    )
-
-    def validate_source(self, value):
-        if not value.strip():
-            raise serializers.ValidationError('请输入 Python 代码')
-        if len(value) > settings.CODE_EXECUTOR_MAX_SOURCE_CHARS:
-            raise serializers.ValidationError('代码长度超过限制')
-        return value
+class ChallengeRunCodeSerializer(RunCodeSerializer):
+    pass
 
 
 class ChallengeSubmitSerializer(serializers.Serializer):
