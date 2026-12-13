@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -174,13 +175,14 @@ def validate_question_payload(attrs, instance=None):
     correct_answer = attrs.get('correct_answer', getattr(instance, 'correct_answer', ''))
     answer_config = attrs.get('answer_config', getattr(instance, 'answer_config', {}))
     test_cases = attrs.get('test_cases', getattr(instance, 'test_cases', []))
+    starter_code = attrs.get('starter_code', getattr(instance, 'starter_code', ''))
     if not isinstance(answer_config, dict):
         raise serializers.ValidationError({'answer_config': ['判分配置格式不正确']})
     if question_type == 'true_false':
         attrs['options'] = ['正确', '错误']
         if correct_answer not in {'正确', '错误'}:
             raise serializers.ValidationError({'correct_answer': ['判断题答案必须是“正确”或“错误”']})
-        attrs.update(answer_config={}, test_cases=[], programming_language='')
+        attrs.update(answer_config={}, test_cases=[], programming_language='', starter_code='')
     elif question_type in {'single_choice', 'multiple_choice'}:
         if not isinstance(options, list) or not 2 <= len(options) <= 8:
             raise serializers.ValidationError({'options': ['选择题需要 2 至 8 个选项']})
@@ -201,7 +203,7 @@ def validate_question_payload(attrs, instance=None):
                 raise serializers.ValidationError({'answer_config': ['正确选项必须唯一且来自已有选项']})
             attrs['answer_config'] = {'accepted_answers': answers}
             attrs['correct_answer'] = ''
-        attrs.update(test_cases=[], programming_language='')
+        attrs.update(test_cases=[], programming_language='', starter_code='')
     elif question_type in {'fill_blank', 'short_answer'}:
         answers = answer_config.get('accepted_answers', [])
         if not isinstance(answers, list):
@@ -220,7 +222,7 @@ def validate_question_payload(attrs, instance=None):
         if not cleaned:
             raise serializers.ValidationError({'answer_config': ['至少需要一个参考答案']})
         attrs.update(
-            options=[], correct_answer='', test_cases=[], programming_language='',
+            options=[], correct_answer='', test_cases=[], programming_language='', starter_code='',
             answer_config={
                 'accepted_answers': list(dict.fromkeys(cleaned)),
                 'case_sensitive': True if strict_code else bool(answer_config.get('case_sensitive', False)),
@@ -242,9 +244,12 @@ def validate_question_payload(attrs, instance=None):
                 'input': stdin, 'expected_output': expected,
                 'is_hidden': bool(case.get('is_hidden', False)),
             })
+        starter_text = str(starter_code or '')
+        if len(starter_text) > settings.CODE_EXECUTOR_MAX_SOURCE_CHARS:
+            raise serializers.ValidationError({'starter_code': ['初始代码模板长度超过限制']})
         attrs.update(
             options=[], correct_answer='', answer_config={}, test_cases=cleaned_cases,
-            programming_language='python',
+            programming_language='python', starter_code=starter_text,
         )
     else:
         raise serializers.ValidationError({'question_type': ['不支持的题型']})
@@ -253,12 +258,16 @@ def validate_question_payload(attrs, instance=None):
 
 class QuestionSerializer(serializers.ModelSerializer):
     practice_id = serializers.IntegerField(read_only=True)
+    starter_code = serializers.CharField(
+        required=False, allow_blank=True, trim_whitespace=False, default='',
+    )
+
     class Meta:
         model = Question
         fields = (
             'id', 'practice_id', 'question_type', 'prompt', 'options',
             'correct_answer', 'answer_config', 'test_cases', 'programming_language',
-            'explanation', 'points', 'order',
+            'starter_code', 'explanation', 'points', 'order',
         )
         read_only_fields = ('practice_id',)
 
@@ -273,11 +282,25 @@ class StudentQuestionSerializer(serializers.ModelSerializer):
         model = Question
         fields = (
             'id', 'question_type', 'prompt', 'options', 'programming_language',
-            'answer_format', 'points', 'order',
+            'starter_code', 'answer_format', 'points', 'order',
         )
 
     def get_answer_format(self, obj):
         return 'code' if obj.answer_config.get('strict_code', False) else 'text'
+
+
+class RunCodeSerializer(serializers.Serializer):
+    source = serializers.CharField(trim_whitespace=False)
+    stdin = serializers.CharField(
+        required=False, default='', allow_blank=True, trim_whitespace=False, max_length=10000,
+    )
+
+    def validate_source(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('请输入 Python 代码')
+        if len(value) > settings.CODE_EXECUTOR_MAX_SOURCE_CHARS:
+            raise serializers.ValidationError('代码长度超过限制')
+        return value
 
 
 class AttemptSubmitSerializer(serializers.Serializer):

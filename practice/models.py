@@ -70,6 +70,7 @@ class Question(models.Model):
     answer_config = models.JSONField('判分配置', default=dict, blank=True)
     test_cases = models.JSONField('编程测试用例', default=list, blank=True)
     programming_language = models.CharField('编程语言', max_length=20, blank=True)
+    starter_code = models.TextField('初始代码模板', blank=True, default='')
     explanation = models.TextField('答案解析', blank=True)
     points = models.DecimalField(
         '分值', max_digits=6, decimal_places=2, default=10,

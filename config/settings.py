@@ -312,6 +312,9 @@ CODE_EXECUTOR_IMAGE = os.environ.get('CODE_EXECUTOR_IMAGE', 'python:3.12-alpine'
 # Set to 0 only when the whole dedicated rootless judge service is capped by
 # the host process manager (for example systemd CPUQuota=50%).
 CODE_EXECUTOR_CPUS = os.environ.get('CODE_EXECUTOR_CPUS', '0.5').strip()
+CODE_EXECUTOR_MEMORY = os.environ.get('CODE_EXECUTOR_MEMORY', '64m').strip()
+CODE_EXECUTOR_PIDS_LIMIT = os.environ.get('CODE_EXECUTOR_PIDS_LIMIT', '64').strip()
+CODE_EXECUTOR_TMPFS_SIZE = os.environ.get('CODE_EXECUTOR_TMPFS_SIZE', '32m').strip()
 CODE_EXECUTOR_TOTAL_TIMEOUT = int(os.environ.get('CODE_EXECUTOR_TOTAL_TIMEOUT', '8'))
 CODE_EXECUTOR_QUEUE_WAIT = float(os.environ.get('CODE_EXECUTOR_QUEUE_WAIT', '1'))
 CODE_EXECUTOR_MAX_SOURCE_CHARS = int(os.environ.get('CODE_EXECUTOR_MAX_SOURCE_CHARS', '20000'))

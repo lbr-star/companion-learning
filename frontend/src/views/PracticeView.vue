@@ -3,10 +3,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import { studentLocale } from '../i18n/studentLocale'
 import CourseCatalogSelector from '../components/CourseCatalogSelector.vue'
+import PythonCodeEditor from '../components/PythonCodeEditor.vue'
 import { aiApi, type TutoringFollowUp, type WrongQuestionTutoring } from '../api/ai'
 import { ApiError } from '../api/client'
 import { learningApi, type Course } from '../api/learning'
-import { practiceApi, type Attempt, type Practice, type PracticeDashboardRow, type PracticePayload, type ProgrammingTestCase, type Question, type QuestionPayload, type QuestionType } from '../api/practice'
+import { practiceApi, type Attempt, type Practice, type PracticeCodeOutput, type PracticeDashboardRow, type PracticePayload, type ProgrammingTestCase, type Question, type QuestionPayload, type QuestionType } from '../api/practice'
 import { useAuthStore } from '../stores/auth'
 
 const auth = useAuthStore()
@@ -27,6 +28,9 @@ const followUpError = ref('')
 const exerciseAnswers = reactive<Record<number, string>>({})
 const revealedExercises = ref<number[]>([])
 const answers = reactive<Record<string, string | string[]>>({})
+const codeInputs = ref<Record<number, string>>({})
+const codeOutputs = ref<Record<number, PracticeCodeOutput>>({})
+const runningQuestion = ref<number | null>(null)
 const loading = ref(true)
 const saving = ref(false)
 const exporting = ref(false)
@@ -44,7 +48,7 @@ const form = reactive({
 const questionForm = reactive({
   question_type: 'single_choice' as QuestionPayload['question_type'], prompt: '',
   options_text: '', correct_answer: '', correct_answers_text: '', case_sensitive: false, strict_code: false,
-  test_cases: [] as ProgrammingTestCase[], explanation: '', points: '10.00', order: 0,
+  test_cases: [] as ProgrammingTestCase[], starter_code: '', explanation: '', points: '10.00', order: 0,
 })
 const isManager = computed(() => auth.user?.role === 'admin' || auth.user?.role === 'teacher')
 const wrongDetails = computed(() => result.value?.result_details.filter((item) => !item.correct) ?? [])
@@ -120,7 +124,7 @@ async function closePractice(item: Practice) {
 
 function resetQuestion() {
   editingQuestionId.value = null
-  Object.assign(questionForm, { question_type: 'single_choice', prompt: '', options_text: '', correct_answer: '', correct_answers_text: '', case_sensitive: false, strict_code: false, test_cases: [], explanation: '', points: '10.00', order: questions.value.length + 1 })
+  Object.assign(questionForm, { question_type: 'single_choice', prompt: '', options_text: '', correct_answer: '', correct_answers_text: '', case_sensitive: false, strict_code: false, test_cases: [], starter_code: '', explanation: '', points: '10.00', order: questions.value.length + 1 })
 }
 async function manageQuestions(item: Practice) {
   selected.value = item; showPracticeForm.value = false; showQuestionPanel.value = true; showStats.value = false
@@ -141,7 +145,7 @@ async function publishPractice() {
 }
 function editQuestion(item: Question) {
   editingQuestionId.value = item.id
-  Object.assign(questionForm, { question_type: item.question_type, prompt: item.prompt, options_text: ['single_choice', 'multiple_choice'].includes(item.question_type) ? item.options.join('\n') : '', correct_answer: item.correct_answer ?? '', correct_answers_text: item.answer_config?.accepted_answers?.join('\n') ?? '', case_sensitive: item.answer_config?.case_sensitive ?? false, strict_code: item.answer_config?.strict_code ?? false, test_cases: (item.test_cases ?? []).map((test) => ({ ...test })), explanation: item.explanation ?? '', points: item.points, order: item.order })
+  Object.assign(questionForm, { question_type: item.question_type, prompt: item.prompt, options_text: ['single_choice', 'multiple_choice'].includes(item.question_type) ? item.options.join('\n') : '', correct_answer: item.correct_answer ?? '', correct_answers_text: item.answer_config?.accepted_answers?.join('\n') ?? '', case_sensitive: item.answer_config?.case_sensitive ?? false, strict_code: item.answer_config?.strict_code ?? false, test_cases: (item.test_cases ?? []).map((test) => ({ ...test })), starter_code: item.starter_code ?? '', explanation: item.explanation ?? '', points: item.points, order: item.order })
 }
 function addTestCase() { questionForm.test_cases.push({ input: '', expected_output: '', is_hidden: false }) }
 function removeTestCase(index: number) { questionForm.test_cases.splice(index, 1) }
@@ -165,7 +169,7 @@ async function saveQuestion() {
     ? [questionForm.correct_answers_text]
     : questionForm.correct_answers_text.split('\n').map((item) => item.trim()).filter(Boolean)
   const isChoice = ['single_choice', 'multiple_choice'].includes(questionForm.question_type)
-  const payload: QuestionPayload = { question_type: questionForm.question_type, prompt: questionForm.prompt.trim(), options: isChoice ? questionForm.options_text.split('\n').map((item) => item.trim()).filter(Boolean) : [], correct_answer: questionForm.correct_answer.trim(), answer_config: ['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type) ? { accepted_answers: acceptedAnswers, case_sensitive: questionForm.strict_code ? true : questionForm.case_sensitive, strict_code: textAnswerType && questionForm.strict_code } : {}, test_cases: questionForm.question_type === 'programming' ? questionForm.test_cases.map((test) => ({ ...test })) : [], programming_language: questionForm.question_type === 'programming' ? 'python' : '', explanation: questionForm.explanation.trim(), points: questionForm.points, order: questionForm.order }
+  const payload: QuestionPayload = { question_type: questionForm.question_type, prompt: questionForm.prompt.trim(), options: isChoice ? questionForm.options_text.split('\n').map((item) => item.trim()).filter(Boolean) : [], correct_answer: questionForm.correct_answer.trim(), answer_config: ['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type) ? { accepted_answers: acceptedAnswers, case_sensitive: questionForm.strict_code ? true : questionForm.case_sensitive, strict_code: textAnswerType && questionForm.strict_code } : {}, test_cases: questionForm.question_type === 'programming' ? questionForm.test_cases.map((test) => ({ ...test })) : [], programming_language: questionForm.question_type === 'programming' ? 'python' : '', starter_code: questionForm.question_type === 'programming' ? questionForm.starter_code : '', explanation: questionForm.explanation.trim(), points: questionForm.points, order: questionForm.order }
   try {
     if (editingQuestionId.value) await practiceApi.updateQuestion(selected.value.id, editingQuestionId.value, payload)
     else await practiceApi.createQuestion(selected.value.id, payload)
@@ -194,15 +198,57 @@ async function exportClass(item: Practice) {
   finally { exporting.value = false }
 }
 
+function initAnswers() {
+  codeInputs.value = {}
+  codeOutputs.value = {}
+  runningQuestion.value = null
+  Object.keys(answers).forEach((key) => delete answers[key])
+  for (const question of questions.value) {
+    answers[String(question.id)] = question.question_type === 'multiple_choice'
+      ? []
+      : question.question_type === 'programming'
+        ? (question.starter_code ?? '')
+        : ''
+  }
+}
+function stringAnswer(questionId: number) {
+  const value = answers[String(questionId)]
+  return typeof value === 'string' ? value : ''
+}
+function setStringAnswer(questionId: number, value: string) {
+  answers[String(questionId)] = value
+}
+function resetStarterCode(question: Question) {
+  if (!question.starter_code) return
+  if (stringAnswer(question.id) !== question.starter_code && !window.confirm('确定恢复为老师提供的初始代码模板吗？当前代码将被覆盖。')) return
+  answers[String(question.id)] = question.starter_code
+}
+async function runCode(questionId: number) {
+  const source = answers[String(questionId)]
+  if (!selected.value || saving.value || runningQuestion.value !== null
+      || typeof source !== 'string' || !source.trim()) return
+  const practiceId = selected.value.id
+  const outputs = codeOutputs.value
+  runningQuestion.value = questionId
+  delete outputs[questionId]
+  errorMessage.value = ''
+  try {
+    outputs[questionId] = await practiceApi.runCode(
+      practiceId, questionId, source, codeInputs.value[questionId] ?? '',
+    )
+  } catch (error) {
+    if (selected.value?.id === practiceId && outputs === codeOutputs.value) errorMessage.value = errorText(error)
+  } finally { runningQuestion.value = null }
+}
 async function startPractice(item: Practice) {
-  selected.value = item; result.value = item.my_latest_attempt; tutoring.value = null; tutoringError.value = ''; followUps.value = []; followUpQuestion.value = ''; followUpError.value = ''; Object.keys(answers).forEach((key) => delete answers[key])
+  selected.value = item; result.value = item.my_latest_attempt; tutoring.value = null; tutoringError.value = ''; followUps.value = []; followUpQuestion.value = ''; followUpError.value = ''; initAnswers()
   try {
     const [questionItems, attemptItems] = await Promise.all([
       practiceApi.questions(item.id), practiceApi.attempts(item.id),
     ])
     questions.value = questionItems
     attempts.value = attemptItems
-    for (const question of questions.value) answers[String(question.id)] = question.question_type === 'multiple_choice' ? [] : ''
+    initAnswers()
     if (result.value && wrongDetails.value.length) void loadTutoring(result.value)
   }
   catch (error) { errorMessage.value = errorText(error) }
@@ -246,11 +292,10 @@ function revealExercise(index: number) {
 }
 function retryPractice() {
   result.value = null; tutoring.value = null; tutoringError.value = ''; followUps.value = []; followUpQuestion.value = ''; followUpError.value = ''
-  Object.keys(answers).forEach((key) => delete answers[key])
-  for (const question of questions.value) answers[String(question.id)] = question.question_type === 'multiple_choice' ? [] : ''
+  initAnswers()
 }
 async function submitPractice() {
-  if (!selected.value) return
+  if (!selected.value || saving.value || runningQuestion.value !== null) return
   if (unansweredCount.value && !window.confirm(`还有 ${unansweredCount.value} 道题未作答，确认提交吗？`)) return
   saving.value = true
   try { const practiceId = selected.value.id; result.value = await practiceApi.submit(practiceId, { ...answers }); attempts.value = [result.value, ...attempts.value.filter((item) => item.id !== result.value?.id)]; message.value = result.value.passed ? '练习已通过！' : '本次练习未通过，正在生成 AI 错题辅导'; if (wrongDetails.value.length) void loadTutoring(result.value); await load(); selected.value = practices.value.find((item) => item.id === practiceId) ?? selected.value }
@@ -291,7 +336,8 @@ onMounted(load)
           <div v-if="['single_choice', 'multiple_choice'].includes(questionForm.question_type)" class="form-field full"><label>选项（每行一个）</label><textarea v-model="questionForm.options_text" required /></div>
           <div v-if="questionForm.question_type === 'true_false'" class="form-field"><label>正确答案</label><select v-model="questionForm.correct_answer" required><option value="正确">正确</option><option value="错误">错误</option></select></div>
           <div v-else-if="questionForm.question_type === 'single_choice'" class="form-field"><label>正确答案</label><select v-model="questionForm.correct_answer" required><option value="" disabled>请选择正确选项</option><option v-for="option in choiceOptions" :key="option" :value="option">{{ option }}</option></select></div>
-          <div v-else-if="['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type)" class="form-field full"><label>{{ questionForm.question_type === 'multiple_choice' ? '正确选项（每行一个）' : questionForm.strict_code ? '标准代码片段（完整填写，保留缩进和换行）' : '可接受答案（每行一个）' }}</label><textarea v-model="questionForm.correct_answers_text" :class="{ 'strict-code-editor': questionForm.strict_code }" required spellcheck="false" /><template v-if="questionForm.question_type !== 'multiple_choice'"><label class="inline-check"><input v-model="questionForm.strict_code" type="checkbox" /> 代码片段格式（适合补全代码，按文本严格匹配）</label><small class="muted">需要学生提交完整程序时，请选择“Python 编程题”，系统只按测试用例输出判分。</small><label v-if="!questionForm.strict_code" class="inline-check"><input v-model="questionForm.case_sensitive" type="checkbox" /> 区分英文大小写</label></template></div>
+          <div v-else-if="['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type)" class="form-field full"><label>{{ questionForm.question_type === 'multiple_choice' ? '正确选项（每行一个）' : questionForm.strict_code ? '标准代码片段（完整填写，保留缩进和换行）' : '可接受答案（每行一个）' }}</label><PythonCodeEditor v-if="questionForm.question_type !== 'multiple_choice' && questionForm.strict_code" v-model="questionForm.correct_answers_text" min-height="160px" placeholder="请输入标准 Python 代码片段" aria-label="标准代码片段" /><textarea v-else v-model="questionForm.correct_answers_text" required spellcheck="false" /><template v-if="questionForm.question_type !== 'multiple_choice'"><label class="inline-check"><input v-model="questionForm.strict_code" type="checkbox" /> 代码片段格式（适合补全代码，按文本严格匹配）</label><small class="muted">需要学生提交完整程序时，请选择“Python 编程题”，系统只按测试用例输出判分。</small><label v-if="!questionForm.strict_code" class="inline-check"><input v-model="questionForm.case_sensitive" type="checkbox" /> 区分英文大小写</label></template></div>
+          <div v-if="questionForm.question_type === 'programming'" class="form-field full"><label>初始代码模板（可选，学生进入作答时自动预填）</label><PythonCodeEditor v-model="questionForm.starter_code" min-height="160px" placeholder="# 可选：为学生预置 import、函数签名或示例读取代码&#10;import jieba&#10;&#10;text = input().strip()&#10;print(' '.join(jieba.lcut(text)))" aria-label="初始代码模板" /><small class="muted">留空时学生从空白编辑器开始编写。</small></div>
           <div v-if="questionForm.question_type === 'programming'" class="form-field full test-editor"><div class="test-heading"><label>测试用例（只比较运行输出，不比较代码写法）</label><button type="button" class="button ghost compact" @click="addTestCase">添加用例</button></div><article v-for="(test, index) in questionForm.test_cases" :key="index" class="test-case"><strong>用例 {{ index + 1 }}</strong><textarea v-model="test.input" placeholder="标准输入" /><textarea v-model="test.expected_output" placeholder="期望输出" required /><label class="inline-check"><input v-model="test.is_hidden" type="checkbox" /> 隐藏用例</label><button type="button" class="button danger compact" @click="removeTestCase(index)">移除</button></article><p v-if="!questionForm.test_cases.length" class="muted">至少添加一个测试用例。学生可以使用任意正确写法；代码从标准输入读取，系统仅核对标准输出。</p></div>
           <div class="form-field"><label>排序</label><input v-model.number="questionForm.order" type="number" min="0" /></div>
           <div class="form-field full"><label>答案解析</label><textarea v-model="questionForm.explanation" /></div>
@@ -311,13 +357,34 @@ onMounted(load)
             <h3>{{ index + 1 }}. {{ question.prompt }} <small>（{{ questionTypeText(question.question_type) }} · {{ question.points }} 分）</small></h3>
             <template v-if="question.question_type === 'multiple_choice'"><label v-for="option in question.options" :key="option" class="option"><input v-model="answers[String(question.id)]" type="checkbox" :value="option" />{{ option }}</label></template>
             <template v-else-if="['single_choice', 'true_false'].includes(question.question_type)"><label v-for="option in question.options" :key="option" class="option"><input v-model="answers[String(question.id)]" type="radio" :name="`question-${question.id}`" :value="option" />{{ option }}</label></template>
-            <textarea v-else-if="question.question_type === 'fill_blank' && question.answer_format === 'code'" v-model="answers[String(question.id)]" class="text-answer strict-code-editor" rows="6" placeholder="请按标准代码格式填写，空格、缩进和换行均参与判分" spellcheck="false" />
+            <PythonCodeEditor v-else-if="question.question_type === 'fill_blank' && question.answer_format === 'code'" :model-value="stringAnswer(question.id)" min-height="150px" placeholder="请按标准代码格式填写，空格、缩进和换行均参与判分" :aria-label="`第 ${index + 1} 题代码作答`" @update:model-value="setStringAnswer(question.id, $event)" />
             <input v-else-if="question.question_type === 'fill_blank'" v-model="answers[String(question.id)]" class="text-answer" placeholder="填写答案" />
-            <textarea v-else-if="question.question_type === 'short_answer'" v-model="answers[String(question.id)]" class="text-answer" :class="{ 'strict-code-editor': question.answer_format === 'code' }" :rows="question.answer_format === 'code' ? 10 : 4" :placeholder="question.answer_format === 'code' ? '请按标准代码格式填写，空格、缩进和换行均参与判分' : '填写简答内容'" spellcheck="false" />
-            <div v-else class="code-answer"><div class="code-note">Python 3 · 只按测试用例输出判分，不限制代码写法</div><textarea v-model="answers[String(question.id)]" rows="12" spellcheck="false" placeholder="a, b = map(int, input().split())&#10;print(a + b)" /></div>
+            <PythonCodeEditor v-else-if="question.question_type === 'short_answer' && question.answer_format === 'code'" :model-value="stringAnswer(question.id)" min-height="200px" placeholder="请按标准代码格式填写，空格、缩进和换行均参与判分" :aria-label="`第 ${index + 1} 题代码作答`" @update:model-value="setStringAnswer(question.id, $event)" />
+            <textarea v-else-if="question.question_type === 'short_answer'" v-model="answers[String(question.id)]" class="text-answer" rows="4" placeholder="填写简答内容" spellcheck="false" />
+            <div v-else class="code-workspace">
+              <div class="code-toolbar">
+                <span class="code-note">Python 3 · 支持语法高亮、Tab 缩进与 Ctrl+Enter 试运行</span>
+                <button v-if="question.starter_code" type="button" class="button ghost compact" :disabled="saving || runningQuestion === question.id" @click="resetStarterCode(question)">恢复初始模板</button>
+              </div>
+              <PythonCodeEditor :model-value="stringAnswer(question.id)" min-height="240px" :disabled="saving || runningQuestion === question.id" placeholder="# 在此编写 Python 代码，按 Ctrl+Enter 可快速试运行&#10;text = input().strip()&#10;print(text)" :aria-label="`第 ${index + 1} 题 Python 代码`" @update:model-value="setStringAnswer(question.id, $event)" @run="runCode(question.id)" />
+              <label :for="`practice-input-${question.id}`" class="code-input-label">试运行输入（可选）</label>
+              <textarea :id="`practice-input-${question.id}`" v-model="codeInputs[question.id]" class="text-answer code-input" rows="2" maxlength="10000" :disabled="saving || runningQuestion === question.id" placeholder="模拟标准输入（input() 读取的内容），留空表示无输入" spellcheck="false" />
+              <div class="actions">
+                <button type="button" class="button ghost" :disabled="saving || runningQuestion !== null || !selected.can_attempt || !stringAnswer(question.id).trim()" @click="runCode(question.id)">{{ runningQuestion === question.id ? '运行中…' : '运行代码 (Ctrl+Enter)' }}</button>
+                <small>试运行不计入成绩；提交后按测试用例实际输出自动判分</small>
+              </div>
+              <div v-if="codeOutputs[question.id]" class="code-output" aria-live="polite">
+                <strong>运行输出</strong>
+                <pre>{{ codeOutputs[question.id]?.stdout || '无输出' }}</pre>
+                <template v-if="codeOutputs[question.id]?.stderr">
+                  <strong class="wrong">错误信息</strong>
+                  <pre>{{ codeOutputs[question.id]?.stderr }}</pre>
+                </template>
+              </div>
+            </div>
           </article>
           <p v-if="unansweredCount" class="answer-warning">还有 {{ unansweredCount }} 道题未作答，提交前请检查。</p>
-          <button class="button primary" :disabled="saving || !selected.can_attempt">{{ saving ? '判分中…' : '提交并判分' }}</button>
+          <button class="button primary" :disabled="saving || runningQuestion !== null || !selected.can_attempt">{{ saving ? '判分中…' : '提交并判分' }}</button>
         </form>
         <section v-else class="result-panel">
           <div class="score-summary" :class="{ failed: !result.passed }"><strong>{{ result.percentage }}%</strong><span>{{ result.passed ? '练习通过' : '本次未通过' }} · {{ result.score }}/{{ result.total_score }} 分</span></div>
@@ -353,5 +420,6 @@ onMounted(load)
 .inline-check{display:flex;align-items:center;gap:8px;margin-top:9px}.inline-check input{width:auto}.test-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.test-case{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px;padding:12px;border:1px solid #dce7ed;border-radius:11px}.test-case strong{grid-column:1/-1}.test-case textarea{min-height:76px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}.text-answer,.code-answer textarea{width:100%;box-sizing:border-box;border:1px solid #bfd0db;border-radius:9px;padding:11px;font:inherit}.strict-code-editor,.code-answer textarea{min-height:150px;background:#15202b!important;color:#edf5f7!important;font-family:ui-monospace,SFMono-Regular,Consolas,monospace!important;line-height:1.55;tab-size:4;white-space:pre}.code-answer textarea{border-radius:0 0 9px 9px}.code-note{padding:9px 11px;border-radius:9px 9px 0 0;background:#243744;color:#c9d8df;font-size:11px}.test-results{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}.test-results article{padding:10px;border-radius:9px}.test-results article>strong,.test-results article>small{display:block;margin:3px 0;white-space:pre-wrap}.test-pass{background:#e8f7ee}.test-fail{background:#fff0ec}@media(max-width:680px){.test-case,.test-results{grid-template-columns:1fr}}
 .ai-tutor-panel{margin:24px 0;padding:22px;border:1px solid #dce4ff;border-radius:18px;background:linear-gradient(145deg,#f8faff,#f4f1ff)}.ai-tutor-panel>header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}.ai-tutor-panel>header h2{margin:3px 0 0;font-size:19px}.ai-tutor-panel>header>span{padding:6px 10px;border-radius:999px;color:#5269db;background:#e7ecff;font-size:11px;font-weight:800}.tutor-loading{display:flex;align-items:center;gap:6px;padding:26px;color:#65738a}.tutor-loading i{width:8px;height:8px;border-radius:50%;background:#5269db;animation:tutor-pulse .9s infinite alternate}.tutor-loading i:nth-child(2){animation-delay:.2s}.tutor-loading i:nth-child(3){animation-delay:.4s}.tutor-loading span{margin-left:7px}.tutor-error{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px;border-radius:12px;color:#9d3345;background:#fff0f2}.tutor-error p{margin:0}.cause-card{padding:17px;border-radius:13px;background:#fff;box-shadow:0 6px 18px rgba(45,61,120,.06)}.cause-card small{color:#5269db;font-weight:900}.cause-card p{margin:8px 0 0;line-height:1.75}.knowledge-section,.targeted-section,.review-section{margin-top:20px}.knowledge-section h3,.targeted-section h3,.review-section h3{font-size:15px}.point-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.point-grid article{padding:14px;border:1px solid #e1e7f5;border-radius:12px;background:#fff}.point-grid strong,.point-grid small{display:block}.point-grid small{margin-top:3px;color:#7b66d9}.point-grid p{margin:8px 0 0;color:#617087;font-size:11px;line-height:1.6}.targeted-question{margin:10px 0;padding:17px;border-radius:13px;background:#fff}.targeted-question>strong{display:block;margin-bottom:10px}.exercise-result{margin-top:12px;padding:12px;border-radius:10px}.exercise-result p{margin:6px 0 0;line-height:1.65}.correct-result{color:#176b42;background:#e8f7ee}.wrong-result{color:#923b27;background:#fff0ec}.review-section ol{list-style:none;margin:0;padding:0}.review-section li{display:flex;align-items:flex-start;gap:10px;margin:8px 0;padding:11px;border-radius:10px;background:rgba(255,255,255,.72)}.review-section li span{display:grid;place-items:center;flex:0 0 auto;width:23px;height:23px;border-radius:7px;color:#fff;background:#5269db;font-size:10px;font-weight:800}.review-section li p{margin:2px 0}.ai-tutor-panel>footer{margin-top:18px;color:#8a95a6;font-size:10px;text-align:right}@keyframes tutor-pulse{to{opacity:.25;transform:translateY(-2px)}}
 .tutor-dialogue{margin-top:20px;padding:16px;border:1px solid #dfe5f5;border-radius:13px;background:#fff}.dialogue-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.dialogue-heading h3{margin:0 0 4px;font-size:15px}.dialogue-heading p{margin:0;color:#748298;font-size:11px}.dialogue-heading>span{flex:0 0 auto;padding:5px 8px;border-radius:999px;color:#5269db;background:#edf1ff;font-size:10px;font-weight:800}.follow-up-list{display:grid;gap:12px;margin-top:15px}.follow-up-list article{display:grid;gap:8px}.follow-question,.follow-answer{padding:11px 13px;border-radius:11px}.follow-question{justify-self:end;max-width:82%;background:#edf1ff}.follow-answer{max-width:92%;background:#f5f7fa}.follow-question small,.follow-answer small{font-weight:800}.follow-question p,.follow-answer p{margin:5px 0 0;line-height:1.65;white-space:pre-wrap}.follow-citations{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.follow-citations span{padding:3px 7px;border-radius:999px;color:#596b83;background:#fff;font-size:9px}.follow-up-error{padding:9px 11px;border-radius:9px;color:#9d3345;background:#fff0f2}.follow-up-form{display:grid;gap:8px;margin-top:14px}.follow-up-form textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid #d7dfeb;border-radius:9px;resize:vertical}.follow-up-form>div{display:flex;align-items:center;justify-content:space-between;gap:12px}.follow-up-form small{color:#8793a5}
+.code-workspace{display:grid;gap:9px}.code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.code-note{padding:6px 10px;border-radius:8px;background:#eef3f9;color:#41566c;font-size:12px;font-weight:700}.code-input-label{font-size:12px;font-weight:700;color:#52627a}.code-input{min-height:60px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}.code-output{padding:12px;border-radius:10px;background:#f2f5f9}.code-output pre{max-height:230px;overflow:auto;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 @media(max-width:680px){.ai-tutor-panel{padding:16px}.ai-tutor-panel>header,.tutor-error{align-items:flex-start;flex-direction:column}.point-grid{grid-template-columns:1fr}.targeted-question{padding:14px}.dialogue-heading,.follow-up-form>div{align-items:flex-start;flex-direction:column}.follow-question,.follow-answer{max-width:100%}}
 </style>

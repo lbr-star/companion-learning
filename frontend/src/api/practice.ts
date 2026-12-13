@@ -105,6 +105,7 @@ export interface Question {
   answer_format?: 'text' | 'code'
   test_cases?: ProgrammingTestCase[]
   programming_language?: string
+  starter_code?: string
   explanation?: string
   points: string
   order: number
@@ -116,6 +117,12 @@ export type QuestionPayload = Omit<Question, 'id' | 'practice_id'> & {
   answer_config: { accepted_answers?: string[]; case_sensitive?: boolean; strict_code?: boolean }
   test_cases: ProgrammingTestCase[]
   programming_language: string
+  starter_code: string
+}
+
+export interface PracticeCodeOutput {
+  stdout: string
+  stderr: string
 }
 
 export const practiceApi = {
@@ -137,6 +144,10 @@ export const practiceApi = {
     }),
   deleteQuestion: (practiceId: number, questionId: number) =>
     request<Record<string, never>>(`/practices/${practiceId}/questions/${questionId}/`, { method: 'DELETE' }),
+  runCode: (practiceId: number, questionId: number, source: string, stdin: string) =>
+    request<PracticeCodeOutput>(`/practices/${practiceId}/questions/${questionId}/run/`, {
+      method: 'POST', body: JSON.stringify({ source, stdin }),
+    }),
   submit: (id: number, answers: Record<string, string | string[]>) => request<Attempt>(`/practices/${id}/submit/`, {
     method: 'POST', body: JSON.stringify({ answers }),
   }),

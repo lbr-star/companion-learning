@@ -8,6 +8,7 @@ from accounts.services import role_for
 from classes.models import Enrollment
 from core.api import error, success
 from core.pagination import paginated_response
+from .code_executor import CodeExecutionError, execute_python
 from .models import Attempt, Practice, Question
 from .selectors import manageable_practices, visible_practices
 from .serializers import (
@@ -16,6 +17,7 @@ from .serializers import (
     PracticeSerializer,
     PracticeWriteSerializer,
     QuestionSerializer,
+    RunCodeSerializer,
     StudentQuestionSerializer,
 )
 from .services import CodeExecutorBusy, SandboxUnavailable, grade_attempt
@@ -171,6 +173,36 @@ class QuestionDetailView(APIView):
             )
         question.delete()
         return success(request, message='题目已删除')
+
+
+class PracticeRunCodeView(APIView):
+    allowed_roles = {'student'}
+
+    def post(self, request, practice_id, question_id):
+        practice = visible_practices(request.user).filter(pk=practice_id).first()
+        question = Question.objects.filter(
+            practice=practice, pk=question_id, question_type=Question.Type.PROGRAMMING,
+        ).first() if practice else None
+        if not question:
+            return error(request, 'not_found', '编程题不存在', status=404)
+        if practice.status != Practice.Status.PUBLISHED:
+            return error(request, 'practice_closed', '练习当前不可作答', status=409)
+        if practice.due_at and practice.due_at <= timezone.now():
+            return error(request, 'practice_expired', '练习已超过截止时间', status=409)
+        if Attempt.objects.filter(practice=practice, student=request.user, passed=True).exists():
+            return error(request, 'attempt_unavailable', '该练习已经通过，无需重复作答', status=409)
+        serializer = RunCodeSerializer(data=request.data)
+        if not serializer.is_valid():
+            return invalid(request, serializer)
+        try:
+            output = execute_python(**serializer.validated_data)
+        except SandboxUnavailable as exc:
+            return error(request, 'code_sandbox_unavailable', str(exc), status=503)
+        except CodeExecutorBusy as exc:
+            return error(request, 'code_executor_busy', str(exc), status=429)
+        except CodeExecutionError as exc:
+            output = {'stdout': '', 'stderr': str(exc)}
+        return success(request, output)
 
 
 class PracticeSubmitView(APIView):

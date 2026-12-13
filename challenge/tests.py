@@ -631,3 +631,34 @@ class ChallengeLifecycleApiTests(TestCase):
         )
         self.assertEqual(exported.status_code, 200)
         self.assertTrue(exported.streaming)
+
+    def test_programming_starter_code_is_saved_and_exposed_to_students(self):
+        campaign_id = self.create_campaign(status='draft')
+        level_id, _ = self.add_level(campaign_id, 1)
+        starter = 'def tokenize(text):\n    # 在此处补全代码\n    return text.split()\n'
+        self.client.force_login(self.teacher)
+        created = self.post(f'/api/v1/challenges/{campaign_id}/levels/{level_id}/questions/', {
+            'question_type': 'programming',
+            'prompt': '实现简单分词函数并输出结果',
+            'options': [], 'correct_answer': '', 'answer_config': {},
+            'programming_language': 'python',
+            'starter_code': starter,
+            'points': '20.00', 'order': 2,
+            'test_cases': [{'input': 'hello nlp\n', 'expected_output': 'hello nlp', 'is_hidden': False}],
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.json()['data']['starter_code'], starter)
+        question_id = created.json()['data']['id']
+
+        published = self.client.patch(
+            f'/api/v1/challenges/{campaign_id}/',
+            json.dumps({'status': 'published'}),
+            content_type='application/json',
+        )
+        self.assertEqual(published.status_code, 200, published.content)
+
+        self.client.force_login(self.student)
+        questions = self.client.get(f'/api/v1/challenges/{campaign_id}/levels/{level_id}/questions/')
+        self.assertEqual(questions.status_code, 200)
+        prog = next(item for item in questions.json()['data'] if item['id'] == question_id)
+        self.assertEqual(prog['starter_code'], starter)

@@ -15,7 +15,8 @@ from courses.models import (
 )
 from .models import Attempt, Practice
 from .code_executor import (
-    SandboxUnavailable, _execute_python_cases_unlocked, execute_python_cases,
+    CodeExecutionError, CodeExecutorBusy, SandboxUnavailable,
+    _execute_python_cases_unlocked, execute_python_cases,
 )
 from .services import _grade_programming_question, _grade_standard_question
 
@@ -95,7 +96,12 @@ class CodeExecutorCommandTests(SimpleTestCase):
         self.assertEqual(details['passed_tests'], 1)
         self.assertIn('print(a * b)', source)
 
-    @override_settings(CODE_EXECUTOR_ENABLED=True, CODE_EXECUTOR_CPUS='0')
+    @override_settings(
+        CODE_EXECUTOR_ENABLED=True,
+        CODE_EXECUTOR_CPUS='0',
+        CODE_EXECUTOR_MEMORY='384m',
+        CODE_EXECUTOR_TMPFS_SIZE='32m',
+    )
     @patch('practice.code_executor.shutil.which', return_value='/usr/bin/docker')
     @patch('practice.code_executor.subprocess.run')
     def test_host_level_cpu_quota_can_replace_container_cpu_flag(self, run, _which):
@@ -108,7 +114,12 @@ class CodeExecutorCommandTests(SimpleTestCase):
         command = run.call_args.args[0]
         self.assertNotIn('--cpus', command)
         self.assertIn('--memory', command)
+        self.assertEqual(command[command.index('--memory') + 1], '384m')
         self.assertIn('--pids-limit', command)
+        self.assertIn('/tmp:rw,noexec,nosuid,size=32m', command)
+        self.assertIn('OPENBLAS_NUM_THREADS=1', command)
+        self.assertIn('-I', command)
+        self.assertNotIn('-S', command)
         self.assertEqual(result[0]['stdout'], '42\n')
 
     @patch('practice.code_executor.single_process_group_slot', side_effect=PermissionError)
@@ -414,3 +425,73 @@ class PracticeLifecycleApiTests(TestCase):
         )
         self.assertEqual(locked.status_code, 409)
         self.assertEqual(locked.json()['error']['code'], 'question_locked')
+
+    @patch('practice.code_executor.execute_python_cases')
+    def test_programming_starter_code_and_trial_run_api(self, run_cases):
+        practice_id = self.create_practice()
+        choice_id, _ = self.add_questions(practice_id)
+        starter = 'import jieba\n\ntext = input().strip()\nprint(" ".join(jieba.lcut(text)))\n'
+        created = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'programming',
+            'prompt': '使用 jieba 对输入句子分词并用空格拼接输出',
+            'options': [], 'correct_answer': '', 'answer_config': {},
+            'programming_language': 'python',
+            'starter_code': starter,
+            'points': '50.00', 'order': 3,
+            'test_cases': [{'input': '自然语言处理\n', 'expected_output': '自然语言 处理', 'is_hidden': False}],
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.json()['data']['starter_code'], starter)
+        question_id = created.json()['data']['id']
+        self.publish_practice(practice_id)
+
+        run_url = f'/api/v1/practices/{practice_id}/questions/{question_id}/run/'
+        trial = {'source': starter, 'stdin': '自然语言处理\n'}
+
+        # Teacher cannot call student run endpoint
+        self.assertEqual(self.post_json(run_url, trial).status_code, 403)
+
+        # Outsider student cannot access other class's practice
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.post_json(run_url, trial).status_code, 404)
+
+        # Enrolled student receives starter_code and can trial-run without recording an Attempt
+        self.client.force_login(self.student)
+        questions = self.client.get(f'/api/v1/practices/{practice_id}/questions/')
+        self.assertEqual(questions.status_code, 200)
+        prog_item = next(item for item in questions.json()['data'] if item['id'] == question_id)
+        self.assertEqual(prog_item['starter_code'], starter)
+
+        # Non-programming question returns 404
+        self.assertEqual(
+            self.post_json(f'/api/v1/practices/{practice_id}/questions/{choice_id}/run/', trial).status_code,
+            404,
+        )
+        # Empty source returns 400
+        self.assertEqual(self.post_json(run_url, {'source': '   \n'}).status_code, 400)
+        run_cases.assert_not_called()
+
+        # Successful trial run
+        run_cases.return_value = [{'stdout': '自然语言 处理\n', 'stderr': ''}]
+        ok = self.post_json(run_url, trial)
+        self.assertEqual(ok.status_code, 200, ok.content)
+        self.assertEqual(ok.json()['data'], {'stdout': '自然语言 处理\n', 'stderr': ''})
+        run_cases.assert_called_once_with(source=starter, cases=[{'input': '自然语言处理\n'}])
+        self.assertFalse(Attempt.objects.filter(practice_id=practice_id).exists())
+
+        # Timeout/runtime error returns 200 with stderr
+        run_cases.side_effect = CodeExecutionError('运行超时')
+        timed_out = self.post_json(run_url, trial)
+        self.assertEqual(timed_out.status_code, 200)
+        self.assertEqual(timed_out.json()['data'], {'stdout': '', 'stderr': '运行超时'})
+
+        # Busy returns 429, unavailable returns 503
+        run_cases.side_effect = CodeExecutorBusy('判题服务繁忙，请稍后重试')
+        busy = self.post_json(run_url, trial)
+        self.assertEqual(busy.status_code, 429)
+        self.assertEqual(busy.json()['error']['code'], 'code_executor_busy')
+
+        run_cases.side_effect = SandboxUnavailable('Docker 未启动')
+        down = self.post_json(run_url, trial)
+        self.assertEqual(down.status_code, 503)
+        self.assertEqual(down.json()['error']['code'], 'code_sandbox_unavailable')
