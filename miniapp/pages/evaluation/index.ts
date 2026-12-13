@@ -5,6 +5,8 @@ Page({
     loading: true, saving: false, cycles: [] as any[], cycleIndex: 0, selectedCycle: null as any,
     submissions: [] as any[], results: [] as any[], targetNumber: '', target: null as any,
     scoreRows: [] as any[], overallComment: '', reviewReasons: {} as Record<string, string>,
+    versionsMap: {} as Record<string, any[]>, expandedVersions: {} as Record<string, boolean>,
+    loadingVersionsId: 0,
     error: '', message: '',
   },
   onLoad() { void this.load() },
@@ -17,7 +19,12 @@ Page({
         request<any>('/evaluations/results/?page_size=100'),
       ])
       const cycles = cyclePage.items || [], selectedCycle = cycles[this.data.cycleIndex] || cycles[0] || null
-      this.setData({ cycles, selectedCycle, results: resultPage.items || [], cycleIndex: selectedCycle ? Math.max(0, cycles.findIndex((item: any) => item.id === selectedCycle.id)) : 0 })
+      const reviewLabels: Record<string, string> = { pending: '待老师处理', approved: '已处理并修正', rejected: '不予调整' }
+      const results = (resultPage.items || []).map((item: any) => ({
+        ...item,
+        review_status_label: item.review_request ? (reviewLabels[item.review_request.status] || item.review_request.status) : '',
+      }))
+      this.setData({ cycles, selectedCycle, results, cycleIndex: selectedCycle ? Math.max(0, cycles.findIndex((item: any) => item.id === selectedCycle.id)) : 0 })
       if (selectedCycle) await this.loadSubmissions(selectedCycle.id)
     } catch (error) { this.setData({ error: error instanceof ApiError ? error.message : '评价数据加载失败' }) }
     finally { this.setData({ loading: false }) }
@@ -66,6 +73,27 @@ Page({
       await this.loadSubmissions(this.data.selectedCycle.id)
     } catch (error) { this.setData({ error: error instanceof Error ? error.message : '互评提交失败' }) }
     finally { this.setData({ saving: false }) }
+  },
+  async toggleVersions(e: WechatMiniprogram.TouchEvent) {
+    const id = Number(e.currentTarget.dataset.id)
+    const key = String(id)
+    if (this.data.expandedVersions[key]) {
+      this.setData({ [`expandedVersions.${key}`]: false })
+      return
+    }
+    this.setData({ loadingVersionsId: id, error: '' })
+    try {
+      const list = await request<any[]>(`/evaluations/results/${id}/versions/`)
+      const formatted = (list || []).map((item: any) => ({
+        ...item,
+        created_short: String(item.created_at || '').replace('T', ' ').slice(0, 16),
+      }))
+      this.setData({ [`versionsMap.${key}`]: formatted, [`expandedVersions.${key}`]: true })
+    } catch (error) {
+      this.setData({ error: error instanceof ApiError ? error.message : '历史版本加载失败' })
+    } finally {
+      this.setData({ loadingVersionsId: 0 })
+    }
   },
   onReviewReason(e: WechatMiniprogram.Input) { this.setData({ [`reviewReasons.${e.currentTarget.dataset.id}`]: e.detail.value }) },
   async requestReview(e: WechatMiniprogram.TouchEvent) {
