@@ -51,10 +51,30 @@
 <text>已发布 · 第 {{item.version}} 版</text>
 <view>{{item.cycle_title}}</view>
 <text class="small">{{item.course_name}} · {{item.learning_class_name}}</text>
+<view wx:if="{{item.version > 0}}" class="version-btn" data-id="{{item.id}}" bindtap="toggleVersions">{{expandedVersions[item.id] ? '收起历史版本' : (loadingVersionsId === item.id ? '加载中…' : '查看历史版本')}}</view>
 </view>
 <view class="total">
-<text>综合评价</text>
+<text>{{item.is_complete ? '综合评价' : (item.is_provisional ? '暂定综合分' : '来源不完整')}}</text>
 <text class="strong">{{item.composite_score || '—'}}</text>
+</view>
+</view>
+<view wx:if="{{item.is_forced_publish}}" class="incomplete-banner">
+<text class="strong">{{item.composite_score ? '本评价为特殊发布，部分来源缺失，已按已有来源归一化计算暂定分。' : '本评价为特殊发布，部分评价来源尚未完成，未计算综合分。'}}</text>
+<text wx:if="{{item.publish_reason}}">发布说明：{{item.publish_reason}}</text>
+</view>
+<view wx:elif="{{item.is_provisional}}" class="incomplete-banner">
+<text class="strong">本评价为暂定分：部分来源缺失，已按现有来源权重归一化计算。</text>
+</view>
+<view wx:if="{{expandedVersions[item.id]}}" class="versions-box">
+<view class="strong versions-title">历史发布版本</view>
+<view wx:if="{{!versionsMap[item.id] || !versionsMap[item.id].length}}" class="muted">暂无历史版本</view>
+<view wx:for="{{versionsMap[item.id]}}" wx:key="id" wx:for-item="ver" class="version-item">
+<view class="row">
+<text class="strong">第 {{ver.version}} 版</text>
+<text class="muted">{{ver.created_short}}</text>
+</view>
+<view class="version-scores">综合 {{ver.snapshot.composite_score || '—'}} · 师 {{ver.snapshot.teacher_score || '—'}} / 生 {{ver.snapshot.peer_score || '—'}} / 叮 {{ver.snapshot.ai_score || '—'}}</view>
+<view wx:if="{{ver.snapshot.publish_reason}}" class="version-reason">说明：{{ver.snapshot.publish_reason}}</view>
 </view>
 </view>
 <view class="source">
@@ -102,7 +122,7 @@
 </view>
 <view class="review">
 <view wx:if="{{item.review_request}}">
-<text class="strong">复核状态：{{item.review_request.status}}</text>
+<text class="strong">复核状态：{{item.review_status_label || item.review_request.status}}</text>
 <text>{{item.review_request.reason}}</text>
 <text wx:if="{{item.review_request.response}}">老师回复：{{item.review_request.response}}</text>
 </view>

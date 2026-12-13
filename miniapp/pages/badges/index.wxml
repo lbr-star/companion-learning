@@ -1,0 +1,71 @@
+<view class="page">
+  <view class="title">我的奖章</view>
+  <view class="muted subtitle">记录你的每一次按时到课、认真预习与知识突破</view>
+  <view wx:if="{{error}}" class="notice">{{error}}</view>
+  <view wx:if="{{loading}}" class="card muted loading">正在加载奖章档案…</view>
+
+  <block wx:if="{{!loading && overview}}">
+    <view class="hero-card">
+      <view class="hero-top">
+        <view>
+          <text class="hero-tag">当前段位</text>
+          <view class="hero-tier">{{overview.tier.title || '初露锋芒'}}</view>
+          <text wx:if="{{overview.tier.next_at}}" class="hero-next">距离下一段位还需累计 {{overview.tier.next_at}} 积分</text>
+        </view>
+        <view class="hero-medal">🏅</view>
+      </view>
+      <view class="hero-stats">
+        <view>
+          <text>累计获得</text>
+          <text class="num">{{overview.total_count}}</text>
+        </view>
+        <view>
+          <text>奖章积分</text>
+          <text class="num">{{overview.total_points}}</text>
+        </view>
+        <view>
+          <text>已点亮图鉴</text>
+          <text class="num">{{overview.distinct_base_count}}/{{overview.collection_target}}</text>
+        </view>
+      </view>
+      <view class="progress-wrap">
+        <view class="progress-bar">
+          <view class="progress-fill" style="width:{{collectionPercent}}%"></view>
+        </view>
+        <text class="progress-text">基础图鉴收集度 {{collectionPercent}}%</text>
+      </view>
+    </view>
+
+    <view class="section-title">奖章图鉴</view>
+    <view class="badge-grid">
+      <view wx:for="{{badges}}" wx:key="code" class="badge-card {{item.count > 0 ? 'unlocked' : 'locked'}}">
+        <view class="badge-top">
+          <view class="badge-emoji">{{item.emoji}}</view>
+          <view class="badge-tags">
+            <text class="tag">{{item.category_label}}</text>
+            <text wx:if="{{item.earned_today}}" class="tag today">今日获得</text>
+          </view>
+        </view>
+        <view class="badge-name">{{item.title}}</view>
+        <view class="badge-desc">{{item.description}}</view>
+        <view class="badge-foot">
+          <text>{{item.count > 0 ? '已获 ' + item.count + ' 次' : '尚未点亮'}}</text>
+          <text class="pts">+{{item.points}} 分/次</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="section-title">最近获奖记录</view>
+    <view wx:if="{{!history.length}}" class="card muted empty-state">还没有获奖记录，快去完成今日学习任务吧！</view>
+    <view wx:else class="history-list">
+      <view wx:for="{{history}}" wx:key="id" class="history-item {{item.status === 'revoked' ? 'revoked' : ''}}">
+        <view class="history-main">
+          <view class="history-name">{{item.title}}<text wx:if="{{item.status === 'revoked'}}" class="revoked-tag">已撤销</text></view>
+          <view class="history-meta">{{item.source_label || '学习行为'}}{{item.course_name ? ' · ' + item.course_name : ''}}{{item.knowledge_point_title ? ' · ' + item.knowledge_point_title : ''}}</view>
+          <view class="history-date">{{item.award_date}}</view>
+        </view>
+        <view class="history-pts">+{{item.points}}</view>
+      </view>
+    </view>
+  </block>
+</view>
