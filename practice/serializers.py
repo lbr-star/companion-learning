@@ -169,6 +169,24 @@ class PracticeWriteSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class OutputRulesSerializer(serializers.Serializer):
+    ignore_case = serializers.BooleanField(required=False)
+    collapse_whitespace = serializers.BooleanField(required=False)
+    # Advisory only. These indices are never used for grading or shown to students.
+    preview_failed = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=20), max_length=20, required=False,
+    )
+    preview_pending = serializers.BooleanField(required=False)
+    float_tolerance = serializers.DecimalField(
+        max_digits=16, decimal_places=12, required=False,
+    )
+
+    def validate_float_tolerance(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('允许的绝对误差必须大于 0')
+        return format(value.normalize(), 'f')
+
+
 def validate_question_payload(attrs, instance=None):
     question_type = attrs.get('question_type', getattr(instance, 'question_type', None))
     options = attrs.get('options', getattr(instance, 'options', []))
@@ -238,8 +256,11 @@ def validate_question_payload(attrs, instance=None):
                 raise serializers.ValidationError({'test_cases': [f'第 {index} 个测试用例格式不正确']})
             stdin = str(case.get('input', ''))
             expected = str(case.get('expected_output', ''))
-            if len(stdin) > 10000 or len(expected) > 10000:
-                raise serializers.ValidationError({'test_cases': [f'第 {index} 个测试用例过长']})
+            if len(stdin) > 10000:
+                raise serializers.ValidationError({'test_cases': [f'第 {index} 个用例输入超过 10000 个字符']})
+            limit = settings.CODE_EXECUTOR_MAX_OUTPUT_CHARS
+            if len(expected.removesuffix('\n')) > limit:
+                raise serializers.ValidationError({'test_cases': [f'第 {index} 个用例期望输出超过 {limit} 个字符']})
             cleaned_cases.append({
                 'input': stdin, 'expected_output': expected,
                 'is_hidden': bool(case.get('is_hidden', False)),
@@ -247,8 +268,24 @@ def validate_question_payload(attrs, instance=None):
         starter_text = str(starter_code or '')
         if len(starter_text) > settings.CODE_EXECUTOR_MAX_SOURCE_CHARS:
             raise serializers.ValidationError({'starter_code': ['初始代码模板长度超过限制']})
+        rules = OutputRulesSerializer(data=answer_config)
+        if not rules.is_valid():
+            raise serializers.ValidationError({'answer_config': rules.errors})
+        if (instance and 'answer_config' not in attrs and cleaned_cases != instance.test_cases
+                and rules.validated_data.get('preview_failed')):
+            rules.validated_data['preview_pending'] = True
+        if rules.validated_data.get('preview_pending'):
+            rules.validated_data.pop('preview_failed', None)
+        else:
+            rules.validated_data.pop('preview_pending', None)
+        if 'preview_failed' in rules.validated_data:
+            rules.validated_data['preview_failed'] = sorted({
+                n for n in rules.validated_data['preview_failed'] if n <= len(cleaned_cases)
+            })
+            if not rules.validated_data['preview_failed']:
+                rules.validated_data.pop('preview_failed')
         attrs.update(
-            options=[], correct_answer='', answer_config={}, test_cases=cleaned_cases,
+            options=[], correct_answer='', answer_config=rules.validated_data, test_cases=cleaned_cases,
             programming_language='python', starter_code=starter_text,
         )
     else:
@@ -301,6 +338,14 @@ class RunCodeSerializer(serializers.Serializer):
         if len(value) > settings.CODE_EXECUTOR_MAX_SOURCE_CHARS:
             raise serializers.ValidationError('代码长度超过限制')
         return value
+
+
+class ProgrammingPreviewSerializer(RunCodeSerializer):
+    test_cases = serializers.ListField(child=serializers.DictField(), min_length=1, max_length=20)
+    answer_config = serializers.DictField(required=False, default=dict)
+
+    def validate(self, attrs):
+        return validate_question_payload({**attrs, 'question_type': 'programming'})
 
 
 class AttemptSubmitSerializer(serializers.Serializer):

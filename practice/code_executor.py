@@ -27,12 +27,37 @@ import sys
 import traceback
 
 payload = json.loads(sys.stdin.read())
-compiled = compile(payload["source"], "submission.py", "exec")
+limit = payload.get("output_limit", 8000)
+
+
+class LimitedOutput(io.StringIO):
+    overflow = False
+
+    def write(self, text):
+        # Allow print() to terminate an exactly full answer with a newline.
+        remaining = limit - self.tell()
+        if len(text) > remaining and not (len(text) == remaining + 1 and text.endswith("\n")):
+            self.overflow = True
+            if remaining > 0:
+                super().write(text[:remaining])
+            raise OverflowError("output limit")
+        return super().write(text)
+
+
+try:
+    compiled = compile(payload["source"], "submission.py", "exec")
+except SyntaxError as exc:
+    error = {"stdout": "", "stderr": "".join(traceback.format_exception_only(exc)),
+             "error_line": exc.lineno}
+    print(json.dumps({"results": [error] * len(payload["cases"])}, ensure_ascii=False))
+    sys.exit(0)
 results = []
 for case in payload.get("cases", []):
     stdin = io.StringIO(case.get("input", ""))
-    stdout = io.StringIO()
-    stderr = io.StringIO()
+    stdout = LimitedOutput()
+    stderr = LimitedOutput()
+    error_line = None
+    diagnostic = ""
     try:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             old_stdin = sys.stdin
@@ -41,9 +66,17 @@ for case in payload.get("cases", []):
                 exec(compiled, {"__name__": "__main__"})
             finally:
                 sys.stdin = old_stdin
-    except BaseException:
-        traceback.print_exc(limit=3, file=stderr)
-    results.append({"stdout": stdout.getvalue(), "stderr": stderr.getvalue()})
+    except BaseException as exc:
+        frames = traceback.extract_tb(exc.__traceback__)
+        error_line = next((f.lineno for f in reversed(frames) if f.filename == "submission.py"), None)
+        if not (stdout.overflow or stderr.overflow):
+            diagnostic = "".join(traceback.format_exception(exc, limit=-8))[-limit:]
+    error = stderr.getvalue()
+    if stdout.overflow or stderr.overflow:
+        error = f"输出超过 {limit} 个字符，请减少打印内容或检查循环。"
+    elif diagnostic:
+        error = (error + diagnostic)[-limit:]
+    results.append({"stdout": stdout.getvalue()[:limit], "stderr": error[:limit], "error_line": error_line})
 print(json.dumps({"results": results}, ensure_ascii=False))
 '''
 
@@ -93,7 +126,7 @@ def _execute_python_cases_unlocked(*, source, cases):
     try:
         completed = subprocess.run(
             command,
-            input=json.dumps({'source': source, 'cases': cases}, ensure_ascii=False),
+            input=json.dumps({'source': source, 'cases': cases, 'output_limit': output_limit}, ensure_ascii=False),
             capture_output=True,
             text=True,
             encoding='utf-8',
@@ -118,15 +151,22 @@ def _execute_python_cases_unlocked(*, source, cases):
         result = json.loads(completed.stdout)
     except json.JSONDecodeError as exc:
         raise CodeExecutionError('判题容器返回了无效结果') from exc
-    raw_results = result.get('results')
+    raw_results = result.get('results') if isinstance(result, dict) else None
     if not isinstance(raw_results, list) or len(raw_results) != len(cases):
         raise CodeExecutionError('判题容器返回的测试结果数量异常')
-    if not all(isinstance(item, dict) for item in raw_results):
+    if not all(
+        isinstance(item, dict) and isinstance(item.get('stdout'), str)
+        and isinstance(item.get('stderr'), str) for item in raw_results
+    ):
         raise CodeExecutionError('判题容器返回了无效测试结果')
+    if any(len(item['stdout']) > output_limit for item in raw_results):
+        raise CodeExecutionError('判题容器返回的输出超过限制')
     return [
         {
-            'stdout': str(item.get('stdout', ''))[:output_limit],
-            'stderr': str(item.get('stderr', ''))[:output_limit],
+            'stdout': item['stdout'],
+            'stderr': item['stderr'][:output_limit],
+            **({'error_line': item['error_line']} if type(item.get('error_line')) is int
+               and 1 <= item['error_line'] <= source.count('\n') + 1 else {}),
         }
         for item in raw_results
     ]
