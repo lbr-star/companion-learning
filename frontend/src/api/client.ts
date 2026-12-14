@@ -49,7 +49,13 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
       headers,
       signal: options.signal ?? AbortSignal.timeout(15000),
     })
-  } catch {
+  } catch (error) {
+    if (path.endsWith('/submit/')) {
+      throw new ApiError('未收到提交结果，请先刷新查看作答记录，避免重复提交。', 'submission_unconfirmed', 0)
+    }
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new ApiError('等待响应超时，请稍后重试。', 'timeout', 0)
+    }
     throw new ApiError('网络连接失败，请稍后重试', 'network_error', 0)
   }
 

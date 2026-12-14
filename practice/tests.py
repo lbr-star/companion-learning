@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -16,9 +18,9 @@ from courses.models import (
 from .models import Attempt, Practice
 from .code_executor import (
     CodeExecutionError, CodeExecutorBusy, SandboxUnavailable,
-    _execute_python_cases_unlocked, execute_python_cases,
+    _CONTAINER_RUNNER, _execute_python_cases_unlocked, execute_python_cases,
 )
-from .services import _grade_programming_question, _grade_standard_question
+from .services import _grade_programming_question, _grade_standard_question, _outputs_match
 
 
 class StandardQuestionStrictGradingTests(SimpleTestCase):
@@ -76,6 +78,63 @@ class StandardQuestionStrictGradingTests(SimpleTestCase):
 
 
 class CodeExecutorCommandTests(SimpleTestCase):
+    def test_output_limit_allows_final_newline_but_never_passes_a_truncated_prefix(self):
+        response = subprocess.run(
+            [sys.executable, '-I', '-S', '-c', _CONTAINER_RUNNER],
+            input=json.dumps({
+                'source': 'print(input())', 'output_limit': 32,
+                'cases': [{'input': 'a' * 32}, {'input': 'a' * 33}, {'input': 'ok'}],
+            }),
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+        full, overflow, normal = json.loads(response.stdout)['results']
+        self.assertEqual(full['stderr'], '')
+        self.assertEqual(full['stdout'], 'a' * 32)
+        self.assertIn('输出超过', overflow['stderr'])
+        self.assertEqual(overflow['error_line'], 1)
+        self.assertEqual(normal['stdout'], 'ok\n')
+        self.assertEqual(normal['stderr'], '')
+
+    @override_settings(CODE_EXECUTOR_MAX_OUTPUT_CHARS=4)
+    @patch('practice.code_executor.shutil.which', return_value='/usr/bin/docker')
+    @patch('practice.code_executor.subprocess.run')
+    def test_invalid_or_oversize_container_result_cannot_be_graded_as_empty(self, run, _which):
+        run.return_value.returncode = 0
+        for payload in (None, {'results': [{}]}, {'results': [{'stdout': '12345', 'stderr': ''}]}):
+            run.return_value.stdout = json.dumps(payload)
+            with self.assertRaises(CodeExecutionError):
+                _execute_python_cases_unlocked(source='pass', cases=[{'input': ''}])
+
+    def test_runner_reports_submission_lines_for_fixed_diagnostic_fixtures(self):
+        # Unit-test the container entry point with fixed fixtures only. No user input or DB.
+        for source, line, kind in (
+            ('x = 1\nif True print(x)', 2, 'SyntaxError'),
+            ('def a():\n    b()\ndef b():\n    c()\ndef c():\n    1 / 0\na()', 6, 'ZeroDivisionError'),
+        ):
+            with self.subTest(kind=kind):
+                response = subprocess.run(
+                    [sys.executable, '-I', '-S', '-c', _CONTAINER_RUNNER],
+                    input=json.dumps({'source': source, 'cases': [{'input': ''}, {'input': 'a'}]}),
+                    capture_output=True, text=True, check=True, timeout=5,
+                )
+                results = json.loads(response.stdout)['results']
+                self.assertEqual(len(results), 2)
+                for result in results:
+                    self.assertIn(kind, result['stderr'])
+                    self.assertIn('submission.py', result['stderr'])
+                    self.assertEqual(result['error_line'], line)
+
+    def test_output_rules_are_independent_and_preserve_line_and_token_boundaries(self):
+        rules = {'ignore_case': True, 'collapse_whitespace': True, 'float_tolerance': '0.0001'}
+        self.assertTrue(_outputs_match(' OK\t 1.0001\n-2e0', 'ok 1\n-2', rules))
+        self.assertFalse(_outputs_match('OK 1.00011', 'ok 1', rules))
+        self.assertFalse(_outputs_match('ok 1\n2', 'ok 1 2', rules))
+        self.assertFalse(_outputs_match('a1.0', 'a1', rules))
+        self.assertFalse(_outputs_match('1.0  2', '1 2', {'float_tolerance': '0.1'}))
+        self.assertFalse(_outputs_match('A', 'a', {}))
+        self.assertFalse(_outputs_match('1.0', '1', {}))
+        self.assertFalse(_outputs_match('1e999999999', '1', rules))
+
     @patch('practice.services.execute_python_cases')
     def test_programming_grades_result_instead_of_source_code(self, execute_python_cases):
         question = SimpleNamespace(
@@ -131,6 +190,62 @@ class CodeExecutorCommandTests(SimpleTestCase):
 
 
 class PracticeLifecycleApiTests(TestCase):
+    @patch('practice.services.execute_python_cases')
+    def test_preview_permissions_grading_and_saved_warning(self, run):
+        path = '/api/v1/programming/preview/'
+        rules = {'ignore_case': True, 'collapse_whitespace': True, 'float_tolerance': '0.0001'}
+        data = {'source': 'print(input())', 'answer_config': rules, 'test_cases': [
+            {'input': 'a', 'expected_output': 'VALUE 1'},
+            {'input': 'b', 'expected_output': 'VALUE 2', 'is_hidden': True},
+        ]}
+        self.client.force_login(self.student)
+        self.assertEqual(self.post_json(path, data).status_code, 403)
+        self.client.force_login(self.teacher)
+        with self.settings(CODE_EXECUTOR_MAX_OUTPUT_CHARS=5):
+            too_long = self.post_json(path, data)
+            self.assertEqual(too_long.status_code, 400)
+            self.assertIn('第 1 个用例期望输出超过 5 个字符', str(too_long.json()))
+        for invalid in ['0', '-1', 'NaN', 'Infinity', '0.0000000000001']:
+            response = self.post_json(path, {**data, 'answer_config': {'float_tolerance': invalid}})
+            self.assertEqual(response.status_code, 400)
+        run.assert_not_called()
+        run.return_value = [{'stdout': 'value  1.0001', 'stderr': ''},
+                            {'stdout': '', 'stderr': 'ValueError: bad', 'error_line': 1}]
+        response = self.post_json(path, data)
+        self.assertEqual(response.status_code, 200, response.content)
+        preview = response.json()['data']
+        self.assertEqual(preview['passed_tests'], 1)
+        self.assertEqual(preview['test_results'][1]['error_line'], 1)
+        self.assertEqual(preview['test_results'][1]['expected_output'], 'VALUE 2')
+        self.assertNotIn('source', preview)
+        self.assertFalse(Attempt.objects.exists())
+        practice_id = self.create_practice()
+        base = f'/api/v1/practices/{practice_id}/'
+        payload = {'question_type': 'programming', 'prompt': '输出', 'points': '10.00', 'order': 1,
+                   'test_cases': data['test_cases'], 'answer_config': {**rules, 'preview_failed': [2]}}
+        saved = self.post_json(base + 'questions/', payload)
+        self.assertEqual(saved.status_code, 201, saved.content)
+        question_id = saved.json()['data']['id']
+        warnings = base + 'preview-warnings/'
+        self.assertEqual(self.client.get(warnings).json()['data']['warnings'][0]['failed'], [2])
+        self.client.force_login(self.other_teacher)
+        self.assertEqual(self.client.get(warnings).status_code, 404)
+        self.client.force_login(self.teacher)
+        changed = self.patch_json(base + f'questions/{question_id}/', {'test_cases': data['test_cases'][::-1]})
+        self.assertEqual(changed.status_code, 200, changed.content)
+        self.assertTrue(changed.json()['data']['answer_config']['preview_pending'])
+        self.assertEqual(self.client.get(warnings).json()['data']['warnings'][0]['failed'], [])
+        self.patch_json(base + f'questions/{question_id}/', {'test_cases': data['test_cases']})
+        self.patch_json(base + f'questions/{question_id}/', {'answer_config': rules})
+        self.assertFalse(self.client.get(warnings).json()['data']['warnings'])
+        self.publish_practice(practice_id)
+        self.client.force_login(self.student)
+        submitted = self.post_json(base + 'submit/', {'answers': {str(question_id): data['source']}})
+        detail = submitted.json()['data']['result_details'][0]
+        self.assertEqual(detail['passed_tests'], preview['passed_tests'])
+        self.assertEqual(detail['test_results'][1], {'hidden': True, 'index': 2, 'passed': False})
+        self.assertEqual(Decimal(detail['awarded']), Decimal('5'))
+
     def setUp(self):
         users = get_user_model()
         self.teacher = users.objects.create_user('practice_teacher', password='test-password')

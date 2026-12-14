@@ -1,4 +1,6 @@
 from collections import defaultdict
+from decimal import Decimal
+from types import SimpleNamespace
 
 from django.db.models import Count, Prefetch
 from django.utils import timezone
@@ -16,11 +18,12 @@ from .serializers import (
     AttemptSubmitSerializer,
     PracticeSerializer,
     PracticeWriteSerializer,
+    ProgrammingPreviewSerializer,
     QuestionSerializer,
     RunCodeSerializer,
     StudentQuestionSerializer,
 )
-from .services import CodeExecutorBusy, SandboxUnavailable, grade_attempt
+from .services import CodeExecutorBusy, SandboxUnavailable, _grade_programming_question, grade_attempt
 
 
 def practice_queryset(user):
@@ -173,6 +176,55 @@ class QuestionDetailView(APIView):
             )
         question.delete()
         return success(request, message='题目已删除')
+
+
+class ProgrammingWarningsView(APIView):
+    allowed_roles = {'teacher', 'admin'}
+
+    def get(self, request, kind, task_id):
+        if kind == 'challenge':
+            from challenge.models import ChallengeQuestion
+            from challenge.selectors import manageable_campaigns
+            campaign = manageable_campaigns(request.user).filter(pk=task_id, archived_at__isnull=True).first()
+            if not campaign:
+                return error(request, 'not_found', '闯关不存在或无权管理', status=404)
+            questions = ChallengeQuestion.objects.filter(level__campaign_id=campaign.content_id, is_active=True)
+        else:
+            practice = manageable_practices(request.user).filter(pk=task_id).first()
+            if not practice:
+                return error(request, 'not_found', '练习不存在或无权管理', status=404)
+            questions = Question.objects.filter(practice=practice)
+        rows = questions.filter(
+            question_type='programming', answer_config__has_any_keys=['preview_failed', 'preview_pending'],
+        )
+        warnings = [
+            {'prompt': prompt[:60], 'failed': config.get('preview_failed', [])}
+            for prompt, config in rows.values_list('prompt', 'answer_config')[:6]
+        ]
+        return success(request, {'warnings': warnings[:5], 'more': len(warnings) > 5})
+
+
+class ProgrammingPreviewView(APIView):
+    allowed_roles = {'teacher', 'admin'}
+
+    def post(self, request):
+        serializer = ProgrammingPreviewSerializer(data=request.data)
+        if not serializer.is_valid():
+            return invalid(request, serializer)
+        data = serializer.validated_data
+        # Only the teacher's supplied cases may be disclosed, never a stored question.
+        draft = SimpleNamespace(
+            points=Decimal('100'), test_cases=data['test_cases'], answer_config=data['answer_config'],
+        )
+        try:
+            _, _, _, details = _grade_programming_question(draft, data['source'], preview=True)
+        except SandboxUnavailable as exc:
+            return error(request, 'code_sandbox_unavailable', str(exc), status=503)
+        except CodeExecutorBusy as exc:
+            return error(request, 'code_executor_busy', str(exc), status=429)
+        response = success(request, details)
+        response['Cache-Control'] = 'no-store'
+        return response
 
 
 class PracticeRunCodeView(APIView):

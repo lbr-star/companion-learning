@@ -1,4 +1,5 @@
-from decimal import Decimal, ROUND_HALF_UP
+import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 
 from django.db import transaction
 from django.utils import timezone
@@ -64,7 +65,45 @@ def _grade_standard_question(question, raw_answer):
     }
 
 
-def _grade_programming_question(question, raw_answer):
+_NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+
+
+def _outputs_match(actual, expected, config):
+    """Compare normalized lines, keeping whitespace and numeric tolerance independent."""
+    if config.get('ignore_case'):
+        actual, expected = actual.casefold(), expected.casefold()
+    if config.get('collapse_whitespace'):
+        actual, expected = (
+            '\n'.join(' '.join(line.split()) for line in text.split('\n'))
+            for text in (actual, expected)
+        )
+    if actual == expected:
+        return True
+    if not config.get('float_tolerance'):
+        return False
+    tolerance = Decimal(str(config['float_tolerance']))
+    left, right = (re.split(r'([^\S\n]+|\n)', text) for text in (actual, expected))
+    if len(left) != len(right):
+        return False
+    with localcontext() as ctx:
+        for a, b in zip(left, right):
+            if a == b:
+                continue
+            if not (_NUMBER.fullmatch(a) and _NUMBER.fullmatch(b)):
+                return False
+            try:
+                x, y = Decimal(a), Decimal(b)
+                if max(abs(x.adjusted()), abs(y.adjusted())) > 10000:
+                    return False
+                ctx.prec = max(len(a), len(b)) + abs(x.adjusted() - y.adjusted()) + 2
+                if abs(x - y) > tolerance:
+                    return False
+            except InvalidOperation:
+                return False
+    return True
+
+
+def _grade_programming_question(question, raw_answer, *, preview=False):
     source = str(raw_answer or '')
     if not source.strip():
         return source, False, Decimal('0'), {'correct_answer': '', 'test_results': []}
@@ -85,17 +124,21 @@ def _grade_programming_question(question, raw_answer):
         hidden = bool(case.get('is_hidden', False))
         actual = _normalized_output(result['stdout'])
         expected = _normalized_output(case.get('expected_output', ''))
-        ok = not result['stderr'] and actual == expected
+        ok = not result['stderr'] and _outputs_match(
+            actual, expected, getattr(question, 'answer_config', {}),
+        )
         error_text = result['stderr']
         passed += int(ok)
         item = {'index': index, 'passed': ok, 'hidden': hidden}
-        if not hidden:
+        if not hidden or preview:
             item.update({
                 'input': str(case.get('input', '')),
                 'expected_output': expected,
                 'actual_output': actual,
                 'error': error_text,
             })
+            if result.get('error_line'):
+                item['error_line'] = result['error_line']
         results.append(item)
     ratio = Decimal(passed) / Decimal(len(question.test_cases))
     awarded = (question.points * ratio).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)

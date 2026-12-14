@@ -2,6 +2,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import CourseCatalogSelector from '../components/CourseCatalogSelector.vue'
+import ProgrammingPreview from '../components/ProgrammingPreview.vue'
+import { confirmProgrammingWarnings, type OutputRules } from '../api/practice'
 import PythonCodeEditor from '../components/PythonCodeEditor.vue'
 import { ApiError } from '../api/client'
 import { challengeApi, type ChallengeAttempt, type ChallengeCampaign, type ChallengeCodeOutput, type ChallengeHistoryDetail, type ChallengeHistoryRow, type ChallengeLevel, type ChallengePayload, type ChallengeProgressRow, type ChallengePublication } from '../api/challenge'
@@ -49,6 +51,8 @@ const form = reactive({
   three_star_score: '90.00', status: 'draft' as ChallengePayload['status'],
 })
 const levelForm = reactive({ title: '', story: '', order: 1, pass_score: '60.00', max_attempts: 0, points_reward: 100 })
+const preview = ref<InstanceType<typeof ProgrammingPreview>>()
+const outputRules = ref<OutputRules>({})
 const questionForm = reactive({
   question_type: 'single_choice' as QuestionType, prompt: '', options_text: '', correct_answer: '',
   correct_answers_text: '', case_sensitive: false, strict_code: false, test_cases: [] as ProgrammingTestCase[],
@@ -113,6 +117,8 @@ function courseChanged() {
 async function saveCampaign() {
   saving.value = true; clearFeedback()
   try {
+    if (editingCampaignId.value && form.status === 'published'
+      && !await confirmProgrammingWarnings('challenges', editingCampaignId.value)) return
     const payload: ChallengePayload = {
       ...form,
       knowledge_point: form.knowledge_point || null,
@@ -136,6 +142,7 @@ async function publishCampaignToClasses() {
   if (!selected.value || !publishClassIds.value.length || saving.value) return
   saving.value = true; clearFeedback()
   try {
+    if (!await confirmProgrammingWarnings('challenges', selected.value.id)) return
     const result = await challengeApi.publishToClasses(selected.value.id, publishClassIds.value)
     await load()
     selected.value = campaigns.value.find((item) => item.id === selected.value?.id) ?? selected.value
@@ -153,7 +160,8 @@ async function setPublicationStatus(item: ChallengePublication) {
   saving.value = true; clearFeedback()
   try {
     if (closing) await challengeApi.close(item.id)
-    else await challengeApi.update(item.id, { status: 'published' })
+    else if (await confirmProgrammingWarnings('challenges', item.id)) await challengeApi.update(item.id, { status: 'published' })
+    else return
     await load()
     selected.value = campaigns.value.find((row) => row.id === selected.value?.id) ?? selected.value
     message.value = `${item.learning_class_name}的闯关已${closing ? '关闭' : '开放'}`
@@ -213,11 +221,13 @@ async function deleteLevel(item: ChallengeLevel) {
 }
 function resetQuestionForm() {
   editingQuestionId.value = null
+  outputRules.value = {}
   Object.assign(questionForm, { question_type: 'single_choice', prompt: '', options_text: '', correct_answer: '', correct_answers_text: '', case_sensitive: false, strict_code: false, test_cases: [], starter_code: '', explanation: '', points: '10.00', order: questions.value.length + 1 })
 }
 function editQuestion(item: Question) {
   if (questionLocked.value) return
   editingQuestionId.value = item.id
+  outputRules.value = item.question_type === 'programming' ? { ...item.answer_config } : {}
   Object.assign(questionForm, {
     question_type: item.question_type,
     prompt: item.prompt,
@@ -252,8 +262,9 @@ async function manageQuestions(level: ChallengeLevel) {
   }
   catch (error) { errorMessage.value = errorText(error) }
 }
-function addTestCase() { questionForm.test_cases.push({ input: '', expected_output: '', is_hidden: false }) }
+function addTestCase() { if (questionForm.test_cases.length < 20) questionForm.test_cases.push({ input: '', expected_output: '', is_hidden: false }) }
 async function saveQuestion() {
+  if (questionForm.question_type === 'programming' && preview.value && !preview.value.confirmSave()) return
   if (!selected.value || !selectedLevel.value || saving.value || questionLocked.value) return
   saving.value = true; clearFeedback()
   const options = questionForm.options_text.split('\n').map((item) => item.trim()).filter(Boolean)
@@ -265,12 +276,13 @@ async function saveQuestion() {
     question_type: questionForm.question_type, prompt: questionForm.prompt.trim(),
     options: ['single_choice', 'multiple_choice'].includes(questionForm.question_type) ? options : [],
     correct_answer: questionForm.correct_answer.trim(),
-    answer_config: ['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type) ? { accepted_answers: accepted, case_sensitive: questionForm.strict_code ? true : questionForm.case_sensitive, strict_code: textAnswerType && questionForm.strict_code } : {},
+    answer_config: questionForm.question_type === 'programming' ? outputRules.value : ['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type) ? { accepted_answers: accepted, case_sensitive: questionForm.strict_code ? true : questionForm.case_sensitive, strict_code: textAnswerType && questionForm.strict_code } : {},
     test_cases: questionForm.question_type === 'programming' ? questionForm.test_cases : [],
     programming_language: questionForm.question_type === 'programming' ? 'python' : '',
     starter_code: questionForm.question_type === 'programming' ? questionForm.starter_code : '',
     explanation: questionForm.explanation.trim(), points: questionForm.points, order: questionForm.order,
   }
+  if (payload.question_type === 'programming' && preview.value) payload.answer_config = preview.value.rulesToSave()
   try {
     if (editingQuestionId.value) {
       await challengeApi.updateQuestion(
@@ -311,12 +323,19 @@ function stringAnswer(questionId: number) {
   return typeof value === 'string' ? value : ''
 }
 function setStringAnswer(questionId: number, value: string) {
+  delete codeOutputs.value[questionId]
   answers[String(questionId)] = value
+}
+function diagnostic(questionId: number) {
+  const detail = result.value?.result_details.find(item => item.question_id === questionId)
+  const test = detail?.answer === stringAnswer(questionId)
+    ? detail.test_results?.find(item => !item.hidden && item.error) : undefined
+  return codeOutputs.value[questionId] ?? (test && { stderr: test.error, error_line: test.error_line })
 }
 function resetStarterCode(question: Question) {
   if (!question.starter_code) return
   if (stringAnswer(question.id) !== question.starter_code && !window.confirm('确定恢复为老师提供的初始代码模板吗？当前代码将被覆盖。')) return
-  answers[String(question.id)] = question.starter_code
+  setStringAnswer(question.id, question.starter_code)
 }
 async function playLevel(level: ChallengeLevel) {
   if (!selected.value || !level.unlocked) return
@@ -357,6 +376,7 @@ async function submitChallenge() {
   saving.value = true; clearFeedback()
   try {
     result.value = await challengeApi.submit(selected.value.id, selectedLevel.value.id, { ...answers })
+    codeOutputs.value = {}
     message.value = result.value.passed ? `本次通关 ${result.value.stars} 星，可继续挑战；累计奖励按各关最佳成绩统计` : '本次未通关，可查看解析后再次挑战'
     levels.value = await challengeApi.levels(selected.value.id); await load()
     selected.value = campaigns.value.find((item) => item.id === selected.value?.id) || selected.value
@@ -467,7 +487,11 @@ onMounted(load)
     </section>
 
     <section v-if="isManager && mode === 'questions' && selected && selectedLevel" class="split-layout">
-      <form class="card panel form-grid" @submit.prevent="saveQuestion"><div class="form-field full"><h2>{{ selectedLevel.title }} · {{ editingQuestionId ? '编辑题目' : '添加题目' }}</h2><p class="muted">{{ selected.catalog_path?.display_name || '待补充三级知识点' }}</p><p v-if="questionLocked" class="notice">该关卡已有学生作答或已关闭，原题和标准答案已锁定。可移除题目，历史作答会保留。</p></div><div class="form-field"><label>题型</label><select v-model="questionForm.question_type" :disabled="questionLocked"><option value="single_choice">单选题</option><option value="multiple_choice">多选题</option><option value="true_false">判断题</option><option value="fill_blank">填空题</option><option value="short_answer">简答题</option><option value="programming">Python 编程题（按输出判分）</option></select></div><div class="form-field"><label>分值</label><input v-model="questionForm.points" type="number" min="0.01" step="0.01" required :disabled="questionLocked" /></div><div class="form-field full"><label>题目</label><textarea v-model="questionForm.prompt" required :disabled="questionLocked" /></div><div v-if="['single_choice','multiple_choice'].includes(questionForm.question_type)" class="form-field full"><label>选项（每行一个，判分时严格匹配完整文本）</label><textarea v-model="questionForm.options_text" required :disabled="questionLocked" /></div><div v-if="questionForm.question_type === 'true_false'" class="form-field"><label>正确答案</label><select v-model="questionForm.correct_answer" :disabled="questionLocked"><option value="正确">正确</option><option value="错误">错误</option></select></div><div v-else-if="questionForm.question_type === 'single_choice'" class="form-field full"><label>正确答案</label><select v-model="questionForm.correct_answer" required :disabled="questionLocked"><option value="" disabled>请选择正确选项</option><option v-for="option in choiceOptions" :key="option" :value="option">{{ option }}</option></select></div><div v-else-if="['multiple_choice','fill_blank','short_answer'].includes(questionForm.question_type)" class="form-field full"><label>{{ questionForm.question_type === 'multiple_choice' ? '正确选项（每行一个）' : questionForm.strict_code ? '标准代码片段（完整填写，保留缩进和换行）' : '可接受答案（每行一个）' }}</label><PythonCodeEditor v-if="questionForm.question_type !== 'multiple_choice' && questionForm.strict_code" v-model="questionForm.correct_answers_text" min-height="160px" :disabled="questionLocked" placeholder="请输入标准 Python 代码片段" aria-label="标准代码片段" /><textarea v-else v-model="questionForm.correct_answers_text" required :disabled="questionLocked" spellcheck="false" /><template v-if="questionForm.question_type !== 'multiple_choice'"><label class="inline-check"><input v-model="questionForm.strict_code" type="checkbox" :disabled="questionLocked" /> 代码片段格式（适合补全代码，按文本严格匹配）</label><small class="muted">完整程序请选择“Python 编程题”，系统只按测试用例输出判分。</small><label v-if="!questionForm.strict_code" class="inline-check"><input v-model="questionForm.case_sensitive" type="checkbox" :disabled="questionLocked" /> 区分英文大小写</label></template></div><div v-if="questionForm.question_type === 'programming'" class="form-field full"><label>初始代码模板（可选，学生挑战时自动预填）</label><PythonCodeEditor v-model="questionForm.starter_code" min-height="160px" :disabled="questionLocked" placeholder="# 可选：为学生预置 import、函数签名或示例读取代码&#10;import jieba&#10;&#10;text = input().strip()&#10;print(' '.join(jieba.lcut(text)))" aria-label="初始代码模板" /><small class="muted">留空时学生从空白编辑器开始编写。</small></div><div v-if="questionForm.question_type === 'programming'" class="form-field full"><div class="test-heading"><label>测试用例（只比较运行输出，不比较代码写法）</label><button type="button" class="button ghost compact" :disabled="questionLocked" @click="addTestCase">添加用例</button></div><article v-for="(test,index) in questionForm.test_cases" :key="index" class="test-case"><textarea v-model="test.input" placeholder="标准输入" :disabled="questionLocked" /><textarea v-model="test.expected_output" placeholder="期望输出" required :disabled="questionLocked" /><label><input v-model="test.is_hidden" type="checkbox" :disabled="questionLocked" /> 隐藏用例</label><button type="button" class="button danger compact" :disabled="questionLocked" @click="questionForm.test_cases.splice(index,1)">移除</button></article><p class="muted">学生可使用任意正确写法；系统运行代码后只核对各测试用例的输出。</p></div><div class="form-field"><label>排序</label><input v-model.number="questionForm.order" type="number" min="0" :disabled="questionLocked" /></div><div class="form-field full"><label>解析</label><textarea v-model="questionForm.explanation" :disabled="questionLocked" /></div><div class="actions form-field full"><button v-if="!questionLocked" class="button primary" :disabled="saving">{{ editingQuestionId ? '保存修改' : '添加题目' }}</button><button v-if="editingQuestionId" type="button" class="button ghost" @click="resetQuestionForm">取消编辑</button><button type="button" class="button ghost" @click="mode = 'levels'">返回关卡</button></div></form>
+      <form class="card panel form-grid" @submit.prevent="saveQuestion"><div class="form-field full"><h2>{{ selectedLevel.title }} · {{ editingQuestionId ? '编辑题目' : '添加题目' }}</h2><p class="muted">{{ selected.catalog_path?.display_name || '待补充三级知识点' }}</p><p v-if="questionLocked" class="notice">该关卡已有学生作答或已关闭，原题和标准答案已锁定。可移除题目，历史作答会保留。</p></div><div class="form-field"><label>题型</label><select v-model="questionForm.question_type" :disabled="questionLocked"><option value="single_choice">单选题</option><option value="multiple_choice">多选题</option><option value="true_false">判断题</option><option value="fill_blank">填空题</option><option value="short_answer">简答题</option><option value="programming">Python 编程题（按输出判分）</option></select></div><div class="form-field"><label>分值</label><input v-model="questionForm.points" type="number" min="0.01" step="0.01" required :disabled="questionLocked" /></div><div class="form-field full"><label>题目</label><textarea v-model="questionForm.prompt" required :disabled="questionLocked" /></div><div v-if="['single_choice','multiple_choice'].includes(questionForm.question_type)" class="form-field full"><label>选项（每行一个，判分时严格匹配完整文本）</label><textarea v-model="questionForm.options_text" required :disabled="questionLocked" /></div><div v-if="questionForm.question_type === 'true_false'" class="form-field"><label>正确答案</label><select v-model="questionForm.correct_answer" :disabled="questionLocked"><option value="正确">正确</option><option value="错误">错误</option></select></div><div v-else-if="questionForm.question_type === 'single_choice'" class="form-field full"><label>正确答案</label><select v-model="questionForm.correct_answer" required :disabled="questionLocked"><option value="" disabled>请选择正确选项</option><option v-for="option in choiceOptions" :key="option" :value="option">{{ option }}</option></select></div><div v-else-if="['multiple_choice','fill_blank','short_answer'].includes(questionForm.question_type)" class="form-field full"><label>{{ questionForm.question_type === 'multiple_choice' ? '正确选项（每行一个）' : questionForm.strict_code ? '标准代码片段（完整填写，保留缩进和换行）' : '可接受答案（每行一个）' }}</label><PythonCodeEditor v-if="questionForm.question_type !== 'multiple_choice' && questionForm.strict_code" v-model="questionForm.correct_answers_text" min-height="160px" :disabled="questionLocked" placeholder="请输入标准 Python 代码片段" aria-label="标准代码片段" /><textarea v-else v-model="questionForm.correct_answers_text" required :disabled="questionLocked" spellcheck="false" /><template v-if="questionForm.question_type !== 'multiple_choice'"><label class="inline-check"><input v-model="questionForm.strict_code" type="checkbox" :disabled="questionLocked" /> 代码片段格式（适合补全代码，按文本严格匹配）</label><small class="muted">完整程序请选择“Python 编程题”，系统只按测试用例输出判分。</small><label v-if="!questionForm.strict_code" class="inline-check"><input v-model="questionForm.case_sensitive" type="checkbox" :disabled="questionLocked" /> 区分英文大小写</label></template></div><div v-if="questionForm.question_type === 'programming'" class="form-field full"><label>初始代码模板（可选，学生挑战时自动预填）</label><PythonCodeEditor v-model="questionForm.starter_code" min-height="160px" :disabled="questionLocked" placeholder="# 可选：为学生预置 import、函数签名或示例读取代码&#10;import jieba&#10;&#10;text = input().strip()&#10;print(' '.join(jieba.lcut(text)))" aria-label="初始代码模板" /><small class="muted">留空时学生从空白编辑器开始编写。</small></div><div v-if="questionForm.question_type === 'programming'" class="form-field full"><div class="test-heading"><label>测试用例（只比较运行输出，不比较代码写法）</label><button type="button" class="button ghost compact" :disabled="questionLocked || questionForm.test_cases.length >= 20" @click="addTestCase">添加用例</button></div><article v-for="(test,index) in questionForm.test_cases" :key="index" class="test-case"><textarea v-model="test.input" placeholder="标准输入" :disabled="questionLocked" /><textarea v-model="test.expected_output" placeholder="期望输出" required :disabled="questionLocked" /><label><input v-model="test.is_hidden" type="checkbox" :disabled="questionLocked" /> 隐藏用例</label><button type="button" class="button danger compact" :disabled="questionLocked" @click="questionForm.test_cases.splice(index,1)">移除</button></article><p class="muted">学生可使用任意正确写法；系统运行代码后只核对各测试用例的输出。</p></div>
+          <ProgrammingPreview v-if="questionForm.question_type === 'programming'" ref="preview"
+            :key="editingQuestionId ?? 'new'" v-model="outputRules" :cases="questionForm.test_cases" :existing="!!editingQuestionId"
+            :disabled="saving || questionLocked" />
+          <div class="form-field"><label>排序</label><input v-model.number="questionForm.order" type="number" min="0" :disabled="questionLocked" /></div><div class="form-field full"><label>解析</label><textarea v-model="questionForm.explanation" :disabled="questionLocked" /></div><div class="actions form-field full"><button v-if="!questionLocked" class="button primary" :disabled="saving">{{ editingQuestionId ? '保存修改' : '添加题目' }}</button><button v-if="editingQuestionId" type="button" class="button ghost" @click="resetQuestionForm">取消编辑</button><button type="button" class="button ghost" @click="mode = 'levels'">返回关卡</button></div></form>
       <div class="card panel"><h2>已有题目</h2><p v-if="message" class="success" role="status">{{ message }}</p><p v-if="errorMessage" class="notice" role="alert">{{ errorMessage }}</p><ol class="question-list"><li v-for="item in questions" :key="item.id"><div><strong>{{ item.prompt }}</strong><small>{{ typeText(item.question_type) }} · {{ item.points }} 分 · 标准答案：{{ questionAnswerText(item) }}</small></div><div class="actions"><button v-if="!questionLocked" class="button ghost compact" :disabled="saving" @click="editQuestion(item)">编辑</button><button class="button danger compact" :disabled="saving" @click="deleteQuestion(item)">移除题目</button></div></li><li v-if="!questions.length" class="muted">暂无题目。</li></ol></div>
     </section>
 
@@ -578,10 +602,10 @@ onMounted(load)
             <span class="code-note">Python 3 · 支持语法高亮、Tab 缩进与 Ctrl+Enter 试运行</span>
             <button v-if="!result && question.starter_code" type="button" class="button ghost compact" :disabled="saving || runningQuestion === question.id" @click="resetStarterCode(question)">恢复初始模板</button>
           </div>
-          <PythonCodeEditor :model-value="stringAnswer(question.id)" min-height="240px" :disabled="!!result || saving || runningQuestion === question.id" placeholder="# 在此编写 Python 代码，按 Ctrl+Enter 可快速试运行&#10;text = input().strip()&#10;print(text)" :aria-label="`第 ${index + 1} 题 Python 代码`" @update:model-value="setStringAnswer(question.id, $event)" @run="runCode(question.id)" />
+          <PythonCodeEditor :model-value="stringAnswer(question.id)" min-height="240px" :error-line="diagnostic(question.id)?.error_line" :error-text="diagnostic(question.id)?.stderr" :disabled="!!result || saving || runningQuestion === question.id" placeholder="# 在此编写 Python 代码，按 Ctrl+Enter 可快速试运行&#10;text = input().strip()&#10;print(text)" :aria-label="`第 ${index + 1} 题 Python 代码`" @update:model-value="setStringAnswer(question.id, $event)" @run="runCode(question.id)" />
           <template v-if="!result">
             <label :for="`challenge-input-${question.id}`">试运行输入（可选）</label>
-            <textarea :id="`challenge-input-${question.id}`" v-model="codeInputs[question.id]" class="text-answer code-input" rows="2" maxlength="10000" :disabled="saving || runningQuestion === question.id" placeholder="模拟标准输入（input() 读取的内容），留空表示无输入" spellcheck="false" />
+            <textarea :id="`challenge-input-${question.id}`" v-model="codeInputs[question.id]" @input="delete codeOutputs[question.id]" class="text-answer code-input" rows="2" maxlength="10000" :disabled="saving || runningQuestion === question.id" placeholder="模拟标准输入（input() 读取的内容），留空表示无输入" spellcheck="false" />
             <div class="actions">
               <button type="button" class="button ghost" :disabled="saving || runningQuestion !== null || !stringAnswer(question.id).trim()" @click="runCode(question.id)">{{ runningQuestion === question.id ? '运行中…' : '运行代码 (Ctrl+Enter)' }}</button>
               <small>试运行不计入成绩；提交后按测试用例的实际输出判分</small>
@@ -589,10 +613,6 @@ onMounted(load)
             <div v-if="codeOutputs[question.id]" class="code-output" aria-live="polite">
               <strong>运行输出</strong>
               <pre>{{ codeOutputs[question.id]?.stdout || '无输出' }}</pre>
-              <template v-if="codeOutputs[question.id]?.stderr">
-                <strong class="wrong">错误信息</strong>
-                <pre>{{ codeOutputs[question.id]?.stderr }}</pre>
-              </template>
             </div>
           </template>
         </div>

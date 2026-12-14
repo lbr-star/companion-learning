@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   autocompletion,
   closeBrackets,
@@ -14,6 +14,7 @@ import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language
 import { Compartment, EditorState } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import {
+  Decoration,
   drawSelection,
   EditorView,
   highlightActiveLine,
@@ -31,6 +32,8 @@ const props = withDefaults(defineProps<{
   minHeight?: string
   maxLength?: number
   ariaLabel?: string
+  errorLine?: number
+  errorText?: string
 }>(), {
   disabled: false,
   placeholder: '',
@@ -43,6 +46,38 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
   (e: 'run'): void
 }>()
+
+const errorCompartment = new Compartment()
+const errorHint = computed(() => {
+  const hints: Record<string, string> = {
+    SyntaxError: '语法错误，请检查括号、引号和冒号',
+    IndentationError: '请检查代码缩进', TabError: '请勿混用制表符和空格',
+    NameError: '请检查变量名或函数名是否已定义', TypeError: '请检查数据类型或函数参数',
+    ValueError: '请检查输入值或格式', IndexError: '下标超出范围', KeyError: '字典中没有这个键',
+    ZeroDivisionError: '除数不能为零', EOFError: '输入不足，请检查标准输入',
+    ModuleNotFoundError: '未找到模块，请检查库名和运行环境',
+    AttributeError: '请检查对象的属性或方法',
+  }
+  const name = props.errorText?.trim().split('\n').pop()?.split(':')[0] ?? ''
+  return hints[name] ?? '请检查代码和输入'
+})
+
+function jumpToLine(number = props.errorLine) {
+  if (!view || !number || number < 1 || number > view.state.doc.lines) return
+  const anchor = view.state.doc.line(number).from
+  view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) })
+  view.focus()
+}
+defineExpose({ jumpToLine })
+
+function markError() {
+  if (!view) return
+  const line = props.errorLine
+  const marks = line && line > 0 && line <= view.state.doc.lines
+    ? [Decoration.line({ class: 'cm-python-error' }).range(view.state.doc.line(line).from)]
+    : []
+  view.dispatch({ effects: errorCompartment.reconfigure(EditorView.decorations.of(Decoration.set(marks))) })
+}
 
 const NLP_PYTHON_COMPLETIONS: Completion[] = [
   // Python 常用内置与关键字
@@ -164,6 +199,7 @@ onMounted(() => {
     doc: props.modelValue,
     extensions: [
       lineNumbers(),
+      errorCompartment.of([]),
       highlightActiveLineGutter(),
       highlightSpecialChars(),
       history(),
@@ -208,7 +244,10 @@ onMounted(() => {
     ],
   })
   view = new EditorView({ state, parent: host.value })
+  markError()
 })
+
+watch(() => [props.errorLine, props.modelValue], markError, { flush: 'post' })
 
 watch(() => props.modelValue, (next) => {
   if (!view) return
@@ -252,9 +291,21 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="host" class="python-code-editor" :class="{ disabled }" />
+  <div v-if="errorText" class="python-diagnostic" role="alert">
+    <button v-if="errorLine" type="button" @click="jumpToLine()">第 {{ errorLine }} 行 · {{ errorHint }} ↗</button>
+    <strong v-else>{{ errorHint }}</strong>
+    <pre>{{ errorText }}</pre>
+  </div>
 </template>
 
 <style scoped>
+.python-code-editor :deep(.cm-line.cm-python-error) {
+  background: rgba(239, 68, 68, .26);
+  box-shadow: inset 3px 0 #ff7777;
+}
+.python-diagnostic { background: #fff1f2; color: #9f1239; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+.python-diagnostic button { background: transparent; border: none; color: inherit; cursor: pointer; padding: 2px; font-weight: 700; text-decoration: underline; }
+.python-diagnostic pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 170px; overflow: auto; margin: 8px 0 0; }
 .python-code-editor {
   width: 100%;
   min-width: 0;

@@ -96,7 +96,7 @@ export interface ChallengeProgressRow {
 }
 
 export interface ChallengeBadge { code: string; title: string; awarded_at: string }
-export interface ChallengeCodeOutput { stdout: string; stderr: string }
+export interface ChallengeCodeOutput { stdout: string; stderr: string; error_line?: number }
 
 function historyQuery(filters: ChallengeHistoryFilters) {
   const query = new URLSearchParams()
@@ -149,11 +149,11 @@ export const challengeApi = {
   ),
   runCode: (campaignId: number, levelId: number, questionId: number, source: string, stdin: string) =>
     request<ChallengeCodeOutput>(`/challenges/${campaignId}/levels/${levelId}/questions/${questionId}/run/`, {
-      method: 'POST', body: JSON.stringify({ source, stdin }),
+      method: 'POST', body: JSON.stringify({ source, stdin }), signal: AbortSignal.timeout(35000),
     }),
   submit: (campaignId: number, levelId: number, answers: Record<string, string | string[]>) =>
     request<ChallengeAttempt>(`/challenges/${campaignId}/levels/${levelId}/submit/`, {
-      method: 'POST', body: JSON.stringify({ answers }),
+      method: 'POST', body: JSON.stringify({ answers }), signal: AbortSignal.timeout(60000),
     }),
   managerProgress: (campaignId: number) => request<{ rows: ChallengeProgressRow[]; total_levels: number }>(
     `/challenges/${campaignId}/progress/`,

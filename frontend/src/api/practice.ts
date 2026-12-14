@@ -24,6 +24,7 @@ export interface TestResult {
   expected_output?: string
   actual_output?: string
   error?: string
+  error_line?: number
 }
 
 export interface Attempt {
@@ -94,6 +95,14 @@ export interface ProgrammingTestCase {
   is_hidden: boolean
 }
 
+export interface OutputRules {
+  preview_failed?: number[]
+  preview_pending?: boolean
+  ignore_case?: boolean
+  collapse_whitespace?: boolean
+  float_tolerance?: string
+}
+
 export interface Question {
   id: number
   practice_id?: number
@@ -101,7 +110,7 @@ export interface Question {
   prompt: string
   options: string[]
   correct_answer?: string
-  answer_config?: { accepted_answers?: string[]; case_sensitive?: boolean; strict_code?: boolean }
+  answer_config?: OutputRules & { accepted_answers?: string[]; case_sensitive?: boolean; strict_code?: boolean }
   answer_format?: 'text' | 'code'
   test_cases?: ProgrammingTestCase[]
   programming_language?: string
@@ -114,7 +123,7 @@ export interface Question {
 export type QuestionPayload = Omit<Question, 'id' | 'practice_id'> & {
   correct_answer: string
   explanation: string
-  answer_config: { accepted_answers?: string[]; case_sensitive?: boolean; strict_code?: boolean }
+  answer_config: NonNullable<Question['answer_config']>
   test_cases: ProgrammingTestCase[]
   programming_language: string
   starter_code: string
@@ -123,6 +132,30 @@ export type QuestionPayload = Omit<Question, 'id' | 'practice_id'> & {
 export interface PracticeCodeOutput {
   stdout: string
   stderr: string
+  error_line?: number
+}
+
+export interface PreviewResult {
+  passed_tests: number
+  total_tests: number
+  test_results: TestResult[]
+}
+
+export async function confirmProgrammingWarnings(kind: 'practices' | 'challenges', id: number) {
+  const { warnings, more } = await request<{ warnings: { prompt: string; failed: number[] }[]; more: boolean }>(
+    `/${kind}/${id}/preview-warnings/`,
+  )
+  if (!warnings.length) return true
+  const summary = warnings.map(row => `「${row.prompt}」` + (row.failed.length
+    ? `用例 ${row.failed.join('、')} 未通过` : '修改后尚未重新验证')).join('\n')
+  return window.confirm(`发布前请检查以下编程题。\n${summary}${more ? '\n还有其他待检查的题目。' : ''}\n仍要发布吗？`)
+}
+
+export function previewProgram(source: string, test_cases: ProgrammingTestCase[], answer_config: OutputRules) {
+  return request<PreviewResult>('/programming/preview/', {
+    method: 'POST', body: JSON.stringify({ source, test_cases, answer_config }),
+    signal: AbortSignal.timeout(35000),
+  })
 }
 
 export const practiceApi = {
@@ -146,10 +179,10 @@ export const practiceApi = {
     request<Record<string, never>>(`/practices/${practiceId}/questions/${questionId}/`, { method: 'DELETE' }),
   runCode: (practiceId: number, questionId: number, source: string, stdin: string) =>
     request<PracticeCodeOutput>(`/practices/${practiceId}/questions/${questionId}/run/`, {
-      method: 'POST', body: JSON.stringify({ source, stdin }),
+      method: 'POST', body: JSON.stringify({ source, stdin }), signal: AbortSignal.timeout(35000),
     }),
   submit: (id: number, answers: Record<string, string | string[]>) => request<Attempt>(`/practices/${id}/submit/`, {
-    method: 'POST', body: JSON.stringify({ answers }),
+    method: 'POST', body: JSON.stringify({ answers }), signal: AbortSignal.timeout(60000),
   }),
   attempts: (id: number) => request<Attempt[]>(`/practices/${id}/attempts/`),
   dashboard: (id: number) => request<{ rows: PracticeDashboardRow[]; student_count: number }>(

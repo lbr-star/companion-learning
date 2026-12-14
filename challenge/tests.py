@@ -632,6 +632,22 @@ class ChallengeLifecycleApiTests(TestCase):
         self.assertEqual(exported.status_code, 200)
         self.assertTrue(exported.streaming)
 
+    def test_programming_rules_and_preview_warning_follow_active_questions(self):
+        campaign_id = self.create_campaign(status='draft')
+        level_id, _ = self.add_level(campaign_id, 1)
+        base = f'/api/v1/challenges/{campaign_id}/'
+        config = {'ignore_case': True, 'float_tolerance': '0.00000001', 'preview_failed': [1]}
+        created = self.post(base + f'levels/{level_id}/questions/', {
+            'question_type': 'programming', 'prompt': '输出数字', 'points': '10.00', 'order': 2,
+            'test_cases': [{'expected_output': '0'}], 'answer_config': config,
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.json()['data']['answer_config'], config)
+        path = base + 'preview-warnings/'
+        self.assertEqual(self.client.get(path).json()['data']['warnings'][0]['failed'], [1])
+        ChallengeQuestion.objects.filter(pk=created.json()['data']['id']).update(is_active=False)
+        self.assertFalse(self.client.get(path).json()['data']['warnings'])
+
     def test_programming_starter_code_is_saved_and_exposed_to_students(self):
         campaign_id = self.create_campaign(status='draft')
         level_id, _ = self.add_level(campaign_id, 1)
