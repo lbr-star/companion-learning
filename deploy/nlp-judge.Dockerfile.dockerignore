@@ -1,0 +1,3 @@
+*
+!deploy/nlp-judge-nltk/
+!deploy/nlp-judge-nltk/**
