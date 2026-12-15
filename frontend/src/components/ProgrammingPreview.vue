@@ -51,9 +51,7 @@ function validRules() {
 async function run() {
   if (props.disabled || running.value || !validRules()) return
   if (!reference.value.trim()) { feedback.value = '请先填写参考代码。'; return }
-  if (!props.cases.length || props.cases.length > 20) { feedback.value = '请配置 1 至 20 个测试用例。'; return }
-  const empty = props.cases.findIndex(item => !item.expected_output)
-  if (empty >= 0) { feedback.value = `请补全用例 ${empty + 1} 的期望输出。`; return }
+  if (props.cases.length > 20) { feedback.value = '最多配置 20 个测试用例。'; return }
   const version = revision
   running.value = true
   feedback.value = ''
@@ -114,7 +112,7 @@ defineExpose({ confirmSave, rulesToSave })
       :error-line="selectedError?.error_line" :error-text="selectedError?.error" @run="run" />
     <div class="controls">
       <button type="button" class="button primary" :disabled="disabled || running" @click="run">
-        {{ running ? '正在验证…' : '运行全部用例' }}
+        {{ running ? '正在验证…' : props.cases.length ? '运行全部用例' : '试运行验证' }}
       </button>
       <span role="status" v-if="result" :class="{ fail: failed.length }">通过 {{ result.passed_tests }}/{{ result.total_tests }}
         <template v-if="failed.length"> · 请在发布前检查用例 {{ failed.join('、') }}</template>
@@ -125,11 +123,11 @@ defineExpose({ confirmSave, rulesToSave })
       <summary :class="{ fail: !test.passed }">用例 {{ test.index }}{{ test.hidden ? '（隐藏）' : '' }} · {{ test.passed ? '通过' : '未通过' }}</summary>
       <div class="comparison">
         <div>输入<pre>{{ test.input || '（空）' }}</pre></div>
-        <div>期望输出<pre>{{ test.expected_output || '（空）' }}</pre></div>
+        <div>期望输出<pre>{{ test.expected_output || '（仅校验运行无报错且有非空输出）' }}</pre></div>
         <div>实际输出<pre>{{ test.actual_output || '（空）' }}</pre></div>
       </div>
       <button v-if="test.error_line" type="button" class="button ghost" @click="locate(test)">定位第 {{ test.error_line }} 行</button>
-      <small v-if="!test.passed && !test.error" class="fail">输出与期望不符，请核对数值、空格和换行。</small>
+      <small v-if="!test.passed && !test.error" class="fail">{{ test.expected_output ? '输出与期望不符，请核对数值、空格和换行。' : '程序运行无报错，但未产生非空输出（请使用 print 输出结果）。' }}</small>
       <pre v-if="test.error" class="fail">{{ test.error }}</pre>
     </details>
   </section>
