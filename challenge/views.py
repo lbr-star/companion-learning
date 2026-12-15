@@ -1,10 +1,13 @@
 from collections import defaultdict
+from urllib.parse import quote
 from uuid import uuid4
 
 from django.db import transaction
 from django.db.models import Count, F, Q, Sum, OuterRef, Subquery
 from django.db.models.functions import Coalesce
+from django.http import HttpResponse
 from django.utils import timezone
+from rest_framework import serializers as drf_serializers
 from rest_framework.views import APIView
 
 from accounts.services import role_for
@@ -12,6 +15,10 @@ from classes.models import Enrollment
 from core.api import error, success
 from core.pagination import paginated_response
 from practice.code_executor import CodeExecutionError, CodeExecutorBusy, SandboxUnavailable, execute_python
+from .imports import (
+    build_markdown_template_text, build_xlsx_template_bytes,
+    create_challenge_draft_from_import, parse_challenge_file, validate_challenge_draft,
+)
 from .models import ChallengeAttempt, ChallengeCampaign, ChallengeLevel, ChallengeQuestion
 from .selectors import best_attempts, best_challenge_records, manageable_campaigns, visible_campaigns
 from .serializers import (
@@ -55,6 +62,79 @@ def campaign_queryset(user):
             my_points=Subquery(rewards.values('points')[:1]),
         )
     return queryset
+
+
+class ChallengeImportTemplateView(APIView):
+    allowed_roles = {'admin', 'teacher'}
+
+    def get(self, request):
+        fmt = str(request.query_params.get('template', 'xlsx')).strip().lower()
+        if fmt == 'md':
+            content = build_markdown_template_text().encode('utf-8')
+            filename = '闯关导入模板.md'
+            content_type = 'text/markdown; charset=utf-8'
+        elif fmt == 'xlsx':
+            content = build_xlsx_template_bytes()
+            filename = '闯关导入模板.xlsx'
+            content_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        else:
+            return error(request, 'invalid_format', '模板格式仅支持 xlsx 或 md')
+        response = HttpResponse(content, content_type=content_type)
+        response['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(filename)}"
+        return response
+
+
+class ChallengeImportPreviewView(APIView):
+    allowed_roles = {'admin', 'teacher'}
+
+    def post(self, request):
+        uploaded_file = request.FILES.get('file')
+        if uploaded_file is not None:
+            try:
+                parsed, parse_warnings = parse_challenge_file(uploaded_file)
+            except ValueError as exc:
+                return error(request, 'invalid_file', str(exc))
+            campaign = parsed['campaign']
+            for param, key in (
+                ('course_id', 'course'),
+                ('learning_class_id', 'learning_class'),
+                ('knowledge_point_id', 'knowledge_point'),
+            ):
+                raw_val = request.data.get(param)
+                if raw_val not in (None, '', '0', 0):
+                    campaign[key] = raw_val
+            checked = validate_challenge_draft(parsed, request.user, initial_warnings=parse_warnings)
+            return success(request, checked)
+
+        draft = request.data.get('draft')
+        if isinstance(draft, dict):
+            checked = validate_challenge_draft(draft, request.user)
+            return success(request, checked)
+
+        return error(request, 'file_required', '请上传导入文件或提供待校验的草稿数据')
+
+
+class ChallengeImportConfirmView(APIView):
+    allowed_roles = {'admin', 'teacher'}
+
+    def post(self, request):
+        draft = request.data.get('draft')
+        if not isinstance(draft, dict):
+            return error(request, 'invalid_request', '请提供确认导入的闯关草稿数据')
+        try:
+            campaign, summary = create_challenge_draft_from_import(draft, request.user)
+        except drf_serializers.ValidationError as exc:
+            return error(
+                request, 'invalid_import', '导入数据存在未修正的错误，请检查后再提交',
+                details=exc.detail if isinstance(exc.detail, dict) else {'errors': exc.detail},
+            )
+        campaign = campaign_queryset(request.user).get(pk=campaign.pk)
+        return success(
+            request,
+            {'campaign': ChallengeCampaignSerializer(campaign).data, 'summary': summary},
+            '闯关草稿已生成，请进行最终核对后再发布',
+            status=201,
+        )
 
 
 class ChallengeCampaignListView(APIView):

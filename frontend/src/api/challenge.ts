@@ -1,6 +1,6 @@
 import { downloadFile, request } from './client'
 import type { CatalogPath, Paginated } from './learning'
-import type { Attempt, Question, QuestionPayload } from './practice'
+import type { Attempt, OutputRules, ProgrammingTestCase, Question, QuestionPayload, QuestionType } from './practice'
 
 export interface ChallengeCampaign {
   id: number
@@ -98,6 +98,72 @@ export interface ChallengeProgressRow {
 export interface ChallengeBadge { code: string; title: string; awarded_at: string }
 export interface ChallengeCodeOutput { stdout: string; stderr: string; error_line?: number }
 
+export interface ChallengeImportIssue {
+  scope: 'campaign' | 'level' | 'question'
+  level_index?: number
+  question_index?: number
+  location: string
+  field?: string
+  message: string
+}
+
+export interface ChallengeImportQuestion {
+  order: number
+  question_type: QuestionType | string
+  prompt: string
+  points: string
+  options: string[]
+  correct_answer: string
+  answer_config: OutputRules & { accepted_answers?: string[]; case_sensitive?: boolean; strict_code?: boolean }
+  test_cases: ProgrammingTestCase[]
+  programming_language: string
+  starter_code: string
+  explanation: string
+  source_ref?: string
+}
+
+export interface ChallengeImportLevel {
+  order: number
+  title: string
+  story: string
+  pass_score: string
+  points_reward: number
+  questions: ChallengeImportQuestion[]
+  source_ref?: string
+}
+
+export interface ChallengeImportCampaign {
+  course: number
+  learning_class: number
+  knowledge_point: number | null
+  knowledge_point_code: string
+  title: string
+  story: string
+  two_star_score: string
+  three_star_score: string
+}
+
+export interface ChallengeImportDraft {
+  campaign: ChallengeImportCampaign
+  levels: ChallengeImportLevel[]
+}
+
+export interface ChallengeImportSummary {
+  level_count: number
+  question_count: number
+  programming_count: number
+  error_count: number
+  warning_count: number
+}
+
+export interface ChallengeImportPreview {
+  draft: ChallengeImportDraft
+  summary: ChallengeImportSummary
+  errors: ChallengeImportIssue[]
+  warnings: ChallengeImportIssue[]
+  can_confirm: boolean
+}
+
 function historyQuery(filters: ChallengeHistoryFilters) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(filters)) if (value.trim()) query.set(key, value.trim())
@@ -175,4 +241,27 @@ export const challengeApi = {
   exportClass: (courseId: number, classId: number) => downloadFile(
     `/learning-activities/export/?course_id=${courseId}&class_id=${classId}`, '班级学习数据.xlsx',
   ),
+  downloadImportTemplate: (format: 'xlsx' | 'md') => downloadFile(
+    `/challenges/import/template/?template=${format}`,
+    format === 'md' ? '闯关导入模板.md' : '闯关导入模板.xlsx',
+  ),
+  previewImportFile: (
+    file: File,
+    defaults: { course_id?: number; learning_class_id?: number; knowledge_point_id?: number },
+  ) => {
+    const body = new FormData()
+    body.append('file', file)
+    if (defaults.course_id) body.append('course_id', String(defaults.course_id))
+    if (defaults.learning_class_id) body.append('learning_class_id', String(defaults.learning_class_id))
+    if (defaults.knowledge_point_id) body.append('knowledge_point_id', String(defaults.knowledge_point_id))
+    return request<ChallengeImportPreview>('/challenges/import/preview/', { method: 'POST', body })
+  },
+  revalidateImportDraft: (draft: ChallengeImportDraft) => request<ChallengeImportPreview>(
+    '/challenges/import/preview/',
+    { method: 'POST', body: JSON.stringify({ draft }) },
+  ),
+  confirmImportDraft: (draft: ChallengeImportDraft) => request<{
+    campaign: ChallengeCampaign
+    summary: ChallengeImportSummary
+  }>('/challenges/import/confirm/', { method: 'POST', body: JSON.stringify({ draft }) }),
 }
