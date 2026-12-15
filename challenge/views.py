@@ -17,7 +17,7 @@ from core.pagination import paginated_response
 from practice.code_executor import CodeExecutionError, CodeExecutorBusy, SandboxUnavailable, execute_python
 from .imports import (
     build_markdown_template_text, build_xlsx_template_bytes,
-    create_challenge_draft_from_import, parse_challenge_file, validate_challenge_draft,
+    create_challenges_from_import, parse_challenge_file, validate_challenge_draft,
 )
 from .models import ChallengeAttempt, ChallengeCampaign, ChallengeLevel, ChallengeQuestion
 from .selectors import best_attempts, best_challenge_records, manageable_campaigns, visible_campaigns
@@ -94,15 +94,16 @@ class ChallengeImportPreviewView(APIView):
                 parsed, parse_warnings = parse_challenge_file(uploaded_file)
             except ValueError as exc:
                 return error(request, 'invalid_file', str(exc))
-            campaign = parsed['campaign']
             for param, key in (
                 ('course_id', 'course'),
                 ('learning_class_id', 'learning_class'),
-                ('knowledge_point_id', 'knowledge_point'),
             ):
                 raw_val = request.data.get(param)
                 if raw_val not in (None, '', '0', 0):
-                    campaign[key] = raw_val
+                    parsed[key] = raw_val
+            kp_val = request.data.get('knowledge_point_id')
+            if kp_val not in (None, '', '0', 0) and len(parsed.get('campaigns', [])) == 1:
+                parsed['campaigns'][0]['knowledge_point'] = kp_val
             checked = validate_challenge_draft(parsed, request.user, initial_warnings=parse_warnings)
             return success(request, checked)
 
@@ -122,17 +123,24 @@ class ChallengeImportConfirmView(APIView):
         if not isinstance(draft, dict):
             return error(request, 'invalid_request', '请提供确认导入的闯关草稿数据')
         try:
-            campaign, summary = create_challenge_draft_from_import(draft, request.user)
+            campaigns, summary = create_challenges_from_import(draft, request.user)
         except drf_serializers.ValidationError as exc:
             return error(
                 request, 'invalid_import', '导入数据存在未修正的错误，请检查后再提交',
                 details=exc.detail if isinstance(exc.detail, dict) else {'errors': exc.detail},
             )
-        campaign = campaign_queryset(request.user).get(pk=campaign.pk)
+        ids = [c.pk for c in campaigns]
+        by_id = {c.pk: c for c in campaign_queryset(request.user).filter(pk__in=ids)}
+        ordered = [by_id[pk] for pk in ids if pk in by_id]
+        serialized = ChallengeCampaignSerializer(ordered, many=True).data
         return success(
             request,
-            {'campaign': ChallengeCampaignSerializer(campaign).data, 'summary': summary},
-            '闯关草稿已生成，请进行最终核对后再发布',
+            {
+                'campaigns': serialized,
+                'campaign': serialized[0] if serialized else None,
+                'summary': summary,
+            },
+            f'已生成 {len(serialized)} 个闯关草稿，请核对后按需发布',
             status=201,
         )
 
