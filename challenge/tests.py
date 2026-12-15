@@ -3,6 +3,7 @@ from io import BytesIO
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from openpyxl import load_workbook
 
@@ -718,3 +719,97 @@ class ChallengeLifecycleApiTests(TestCase):
         self.assertEqual(valid_out.status_code, 200, valid_out.content)
         prog_detail = next(d for d in valid_out.json()['data']['result_details'] if d['question_id'] == q_id)
         self.assertTrue(prog_detail['correct'])
+
+    def test_import_templates_and_roundtrip_xlsx_and_markdown_create_draft(self):
+        # Student is denied access to template, preview, and confirm
+        self.client.force_login(self.student)
+        self.assertEqual(self.client.get('/api/v1/challenges/import/template/?template=xlsx').status_code, 403)
+        self.assertEqual(self.post('/api/v1/challenges/import/preview/', {}).status_code, 403)
+        self.assertEqual(self.post('/api/v1/challenges/import/confirm/', {}).status_code, 403)
+
+        self.client.force_login(self.teacher)
+        self.assertEqual(self.client.get('/api/v1/challenges/import/template/?template=bad').status_code, 400)
+
+        for fmt, filename, content_type in (
+            ('xlsx', 'nlp-template.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+            ('md', 'nlp-template.md', 'text/markdown'),
+        ):
+            with self.subTest(fmt=fmt):
+                tpl = self.client.get(f'/api/v1/challenges/import/template/?template={fmt}')
+                self.assertEqual(tpl.status_code, 200)
+                upload = SimpleUploadedFile(filename, tpl.content, content_type=content_type)
+                preview_resp = self.client.post('/api/v1/challenges/import/preview/', {
+                    'file': upload,
+                    'course_id': self.course.id,
+                    'learning_class_id': self.learning_class.id,
+                })
+                self.assertEqual(preview_resp.status_code, 200, preview_resp.content)
+                data = preview_resp.json()['data']
+                self.assertTrue(data['can_confirm'], data['errors'])
+                self.assertEqual(data['summary']['level_count'], 2)
+                self.assertEqual(data['summary']['question_count'], 5)
+                self.assertEqual(data['summary']['programming_count'], 1)
+                # Starter code warning must fire so teachers double-check it is not the answer
+                self.assertTrue(any('学生初始代码框架' in w['message'] for w in data['warnings']))
+                # Programming question preserves 2 test cases (1 visible, 1 hidden)
+                prog_q = data['draft']['levels'][1]['questions'][0]
+                self.assertEqual(len(prog_q['test_cases']), 2)
+                self.assertFalse(prog_q['test_cases'][0]['is_hidden'])
+                self.assertTrue(prog_q['test_cases'][1]['is_hidden'])
+                self.assertTrue(prog_q['answer_config'].get('collapse_whitespace'))
+
+                confirm_resp = self.post('/api/v1/challenges/import/confirm/', {'draft': data['draft']})
+                self.assertEqual(confirm_resp.status_code, 201, confirm_resp.content)
+                created_camp = confirm_resp.json()['data']['campaign']
+                self.assertEqual(created_camp['status'], 'draft')
+                self.assertEqual(created_camp['level_count'], 2)
+                camp_obj = ChallengeCampaign.objects.get(pk=created_camp['id'])
+                self.assertEqual(camp_obj.status, ChallengeCampaign.Status.DRAFT)
+                self.assertEqual(ChallengeQuestion.objects.filter(level__campaign=camp_obj).count(), 5)
+
+    def test_import_preview_error_detection_revalidation_and_cross_teacher_denial(self):
+        self.client.force_login(self.teacher)
+        # Unsupported file extension & corrupt xlsx rejected cleanly
+        bad_ext = SimpleUploadedFile('bad.txt', b'hello', content_type='text/plain')
+        self.assertEqual(self.client.post('/api/v1/challenges/import/preview/', {'file': bad_ext}).status_code, 400)
+        bad_xlsx = SimpleUploadedFile('broken.xlsx', b'not-a-zip', content_type='application/octet-stream')
+        self.assertEqual(self.client.post('/api/v1/challenges/import/preview/', {'file': bad_xlsx}).status_code, 400)
+
+        # Markdown with a bad choice answer (not in options) blocks confirm until edited online
+        md_text = (
+            '# 闯关：测试纠错\n'
+            '## 关卡 1：第一关\n'
+            '### 题目 1 [单选题] (10分)\n'
+            '选出正确的选项\n'
+            '- 选项：\n'
+            '  - 选项一\n'
+            '  - 选项二\n'
+            '- 答案：不存在的选项\n'
+        ).encode('utf-8')
+        preview_resp = self.client.post('/api/v1/challenges/import/preview/', {
+            'file': SimpleUploadedFile('err.md', md_text, content_type='text/markdown'),
+            'course_id': self.course.id,
+            'learning_class_id': self.learning_class.id,
+        })
+        self.assertEqual(preview_resp.status_code, 200, preview_resp.content)
+        data = preview_resp.json()['data']
+        self.assertFalse(data['can_confirm'])
+        self.assertTrue(data['errors'])
+        self.assertEqual(self.post('/api/v1/challenges/import/confirm/', {'draft': data['draft']}).status_code, 400)
+
+        # Fix inline and revalidate via JSON preview
+        data['draft']['levels'][0]['questions'][0]['correct_answer'] = '选项一'
+        recheck = self.post('/api/v1/challenges/import/preview/', {'draft': data['draft']})
+        self.assertEqual(recheck.status_code, 200, recheck.content)
+        self.assertTrue(recheck.json()['data']['can_confirm'])
+
+        # Cross-teacher cannot import into another teacher's course
+        self.client.force_login(self.other_teacher)
+        denied = self.post('/api/v1/challenges/import/confirm/', {'draft': recheck.json()['data']['draft']})
+        self.assertEqual(denied.status_code, 400)
+
+        # Original teacher confirms successfully
+        self.client.force_login(self.teacher)
+        ok = self.post('/api/v1/challenges/import/confirm/', {'draft': recheck.json()['data']['draft']})
+        self.assertEqual(ok.status_code, 201, ok.content)
+        self.assertEqual(ok.json()['data']['campaign']['status'], 'draft')
