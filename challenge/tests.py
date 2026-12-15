@@ -746,13 +746,14 @@ class ChallengeLifecycleApiTests(TestCase):
                 self.assertEqual(preview_resp.status_code, 200, preview_resp.content)
                 data = preview_resp.json()['data']
                 self.assertTrue(data['can_confirm'], data['errors'])
+                self.assertEqual(data['summary']['campaign_count'], 2)
                 self.assertEqual(data['summary']['level_count'], 2)
                 self.assertEqual(data['summary']['question_count'], 5)
                 self.assertEqual(data['summary']['programming_count'], 1)
                 # Starter code warning must fire so teachers double-check it is not the answer
                 self.assertTrue(any('学生初始代码框架' in w['message'] for w in data['warnings']))
-                # Programming question preserves 2 test cases (1 visible, 1 hidden)
-                prog_q = data['draft']['levels'][1]['questions'][0]
+                # Second campaign contains the programming question with 2 test cases (1 visible, 1 hidden)
+                prog_q = data['draft']['campaigns'][1]['levels'][0]['questions'][0]
                 self.assertEqual(len(prog_q['test_cases']), 2)
                 self.assertFalse(prog_q['test_cases'][0]['is_hidden'])
                 self.assertTrue(prog_q['test_cases'][1]['is_hidden'])
@@ -760,12 +761,17 @@ class ChallengeLifecycleApiTests(TestCase):
 
                 confirm_resp = self.post('/api/v1/challenges/import/confirm/', {'draft': data['draft']})
                 self.assertEqual(confirm_resp.status_code, 201, confirm_resp.content)
-                created_camp = confirm_resp.json()['data']['campaign']
-                self.assertEqual(created_camp['status'], 'draft')
-                self.assertEqual(created_camp['level_count'], 2)
-                camp_obj = ChallengeCampaign.objects.get(pk=created_camp['id'])
-                self.assertEqual(camp_obj.status, ChallengeCampaign.Status.DRAFT)
-                self.assertEqual(ChallengeQuestion.objects.filter(level__campaign=camp_obj).count(), 5)
+                created_list = confirm_resp.json()['data']['campaigns']
+                self.assertEqual(len(created_list), 2)
+                for created_camp in created_list:
+                    self.assertEqual(created_camp['status'], 'draft')
+                    self.assertEqual(created_camp['level_count'], 1)
+                camp_ids = [item['id'] for item in created_list]
+                self.assertEqual(
+                    ChallengeCampaign.objects.filter(pk__in=camp_ids, status=ChallengeCampaign.Status.DRAFT).count(),
+                    2,
+                )
+                self.assertEqual(ChallengeQuestion.objects.filter(level__campaign_id__in=camp_ids).count(), 5)
 
     def test_import_preview_error_detection_revalidation_and_cross_teacher_denial(self):
         self.client.force_login(self.teacher)
@@ -798,7 +804,7 @@ class ChallengeLifecycleApiTests(TestCase):
         self.assertEqual(self.post('/api/v1/challenges/import/confirm/', {'draft': data['draft']}).status_code, 400)
 
         # Fix inline and revalidate via JSON preview
-        data['draft']['levels'][0]['questions'][0]['correct_answer'] = '选项一'
+        data['draft']['campaigns'][0]['levels'][0]['questions'][0]['correct_answer'] = '选项一'
         recheck = self.post('/api/v1/challenges/import/preview/', {'draft': data['draft']})
         self.assertEqual(recheck.status_code, 200, recheck.content)
         self.assertTrue(recheck.json()['data']['can_confirm'])
@@ -813,3 +819,76 @@ class ChallengeLifecycleApiTests(TestCase):
         ok = self.post('/api/v1/challenges/import/confirm/', {'draft': recheck.json()['data']['draft']})
         self.assertEqual(ok.status_code, 201, ok.content)
         self.assertEqual(ok.json()['data']['campaign']['status'], 'draft')
+
+    def test_import_32_levels_across_multiple_campaigns_and_single_campaign(self):
+        self.client.force_login(self.teacher)
+
+        # Scenario A: 1 document containing 8 campaigns x 4 levels = 32 levels
+        multi_lines = []
+        for c in range(1, 9):
+            multi_lines.append(f'# 闯关：第 {c} 章主题')
+            for lvl in range(1, 5):
+                multi_lines.extend([
+                    f'## 关卡 {lvl}：第 {c}-{lvl} 关',
+                    '### 题目 1 [判断题] (10分)',
+                    f'第 {c} 章第 {lvl} 关测试题',
+                    '- 答案：正确',
+                ])
+        multi_file = SimpleUploadedFile(
+            'course-32-multi.md', '\n'.join(multi_lines).encode('utf-8'), content_type='text/markdown',
+        )
+        multi_preview = self.client.post('/api/v1/challenges/import/preview/', {
+            'file': multi_file, 'course_id': self.course.id, 'learning_class_id': self.learning_class.id,
+        })
+        self.assertEqual(multi_preview.status_code, 200, multi_preview.content)
+        mdata = multi_preview.json()['data']
+        self.assertTrue(mdata['can_confirm'], mdata['errors'])
+        self.assertEqual(mdata['summary']['campaign_count'], 8)
+        self.assertEqual(mdata['summary']['level_count'], 32)
+        self.assertEqual(mdata['summary']['question_count'], 32)
+        multi_confirm = self.post('/api/v1/challenges/import/confirm/', {'draft': mdata['draft']})
+        self.assertEqual(multi_confirm.status_code, 201, multi_confirm.content)
+        self.assertEqual(len(multi_confirm.json()['data']['campaigns']), 8)
+
+        # Scenario B: 1 document containing 1 campaign x 32 levels
+        single_lines = ['# 闯关：NLP 32关总汇']
+        for lvl in range(1, 33):
+            single_lines.extend([
+                f'## 关卡 {lvl}：第 {lvl} 关',
+                '### 题目 1 [判断题] (10分)',
+                f'第 {lvl} 关测试题',
+                '- 答案：正确',
+            ])
+        single_file = SimpleUploadedFile(
+            'course-32-single.md', '\n'.join(single_lines).encode('utf-8'), content_type='text/markdown',
+        )
+        single_preview = self.client.post('/api/v1/challenges/import/preview/', {
+            'file': single_file, 'course_id': self.course.id, 'learning_class_id': self.learning_class.id,
+        })
+        self.assertEqual(single_preview.status_code, 200, single_preview.content)
+        sdata = single_preview.json()['data']
+        self.assertTrue(sdata['can_confirm'], sdata['errors'])
+        self.assertEqual(sdata['summary']['campaign_count'], 1)
+        self.assertEqual(sdata['summary']['level_count'], 32)
+        single_confirm = self.post('/api/v1/challenges/import/confirm/', {'draft': sdata['draft']})
+        self.assertEqual(single_confirm.status_code, 201, single_confirm.content)
+        self.assertEqual(single_confirm.json()['data']['campaign']['level_count'], 32)
+
+        # Scenario C: >60 levels in a single campaign is rejected cleanly
+        over_lines = ['# 闯关：超限测试']
+        for lvl in range(1, 62):
+            over_lines.extend([
+                f'## 关卡 {lvl}：第 {lvl} 关',
+                '### 题目 1 [判断题] (10分)',
+                f'题 {lvl}',
+                '- 答案：正确',
+            ])
+        over_file = SimpleUploadedFile(
+            'over-60.md', '\n'.join(over_lines).encode('utf-8'), content_type='text/markdown',
+        )
+        over_preview = self.client.post('/api/v1/challenges/import/preview/', {
+            'file': over_file, 'course_id': self.course.id, 'learning_class_id': self.learning_class.id,
+        })
+        self.assertEqual(over_preview.status_code, 200, over_preview.content)
+        self.assertFalse(over_preview.json()['data']['can_confirm'])
+        self.assertTrue(any('60 个关卡' in err['message'] for err in over_preview.json()['data']['errors']))

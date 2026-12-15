@@ -112,12 +112,22 @@ function openImportCampaign() {
   selected.value = null
   mode.value = 'import'
 }
-async function handleImportedCampaign(payload: { campaign: ChallengeCampaign; summary: ChallengeImportSummary }) {
+async function handleImportedCampaign(payload: {
+  campaigns: ChallengeCampaign[]
+  campaign: ChallengeCampaign | null
+  summary: ChallengeImportSummary
+}) {
   showArchived.value = false
   await load(1)
-  const fresh = campaigns.value.find((item) => item.id === payload.campaign.id) ?? payload.campaign
-  await manageLevels(fresh)
-  message.value = `已导入闯关草稿「${fresh.title}」（${payload.summary.level_count} 关 / ${payload.summary.question_count} 题）。请复核关卡或试运行编程题后，再返回列表点击「发布班级」正式上线。`
+  if (payload.campaigns.length === 1 && payload.campaign) {
+    const fresh = campaigns.value.find((item) => item.id === payload.campaign!.id) ?? payload.campaign
+    await manageLevels(fresh)
+    message.value = `已导入闯关草稿「${fresh.title}」（${payload.summary.level_count} 关 / ${payload.summary.question_count} 题）。请复核关卡或试运行编程题后，再返回列表点击「发布班级」正式上线。`
+    return
+  }
+  mode.value = 'list'
+  selected.value = null
+  message.value = `已一次性导入 ${payload.campaigns.length} 个闯关主题草稿（共 ${payload.summary.level_count} 关 / ${payload.summary.question_count} 题），当前均为草稿状态。请逐个核对知识点、关卡与编程题后，再分别点击「发布班级」正式上线。`
 }
 function editCampaign(item: ChallengeCampaign) {
   editingCampaignId.value = item.id

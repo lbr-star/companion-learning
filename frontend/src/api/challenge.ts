@@ -99,7 +99,8 @@ export interface ChallengeBadge { code: string; title: string; awarded_at: strin
 export interface ChallengeCodeOutput { stdout: string; stderr: string; error_line?: number }
 
 export interface ChallengeImportIssue {
-  scope: 'campaign' | 'level' | 'question'
+  scope: 'global' | 'campaign' | 'level' | 'question'
+  campaign_index?: number
   level_index?: number
   question_index?: number
   location: string
@@ -133,22 +134,24 @@ export interface ChallengeImportLevel {
 }
 
 export interface ChallengeImportCampaign {
-  course: number
-  learning_class: number
-  knowledge_point: number | null
-  knowledge_point_code: string
   title: string
   story: string
+  knowledge_point: number | null
+  knowledge_point_code: string
   two_star_score: string
   three_star_score: string
+  levels: ChallengeImportLevel[]
+  source_ref?: string
 }
 
 export interface ChallengeImportDraft {
-  campaign: ChallengeImportCampaign
-  levels: ChallengeImportLevel[]
+  course: number
+  learning_class: number
+  campaigns: ChallengeImportCampaign[]
 }
 
 export interface ChallengeImportSummary {
+  campaign_count: number
   level_count: number
   question_count: number
   programming_count: number
@@ -261,7 +264,8 @@ export const challengeApi = {
     { method: 'POST', body: JSON.stringify({ draft }) },
   ),
   confirmImportDraft: (draft: ChallengeImportDraft) => request<{
-    campaign: ChallengeCampaign
+    campaigns: ChallengeCampaign[]
+    campaign: ChallengeCampaign | null
     summary: ChallengeImportSummary
   }>('/challenges/import/confirm/', { method: 'POST', body: JSON.stringify({ draft }) }),
 }
