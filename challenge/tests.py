@@ -678,3 +678,43 @@ class ChallengeLifecycleApiTests(TestCase):
         self.assertEqual(questions.status_code, 200)
         prog = next(item for item in questions.json()['data'] if item['id'] == question_id)
         self.assertEqual(prog['starter_code'], starter)
+
+    @patch('practice.services.execute_python_cases')
+    def test_challenge_programming_allows_empty_test_cases_with_non_empty_output_check(self, run_cases):
+        campaign_id = self.create_campaign(status='draft')
+        level_id, _ = self.add_level(campaign_id, 1)
+        self.client.force_login(self.teacher)
+        created = self.post(f'/api/v1/challenges/{campaign_id}/levels/{level_id}/questions/', {
+            'question_type': 'programming',
+            'prompt': '自由编写一段分词代码并打印输出',
+            'options': [], 'correct_answer': '', 'answer_config': {},
+            'programming_language': 'python', 'starter_code': '',
+            'points': '100.00', 'order': 2, 'test_cases': [],
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        q_id = created.json()['data']['id']
+        self.assertEqual(created.json()['data']['test_cases'], [])
+
+        published = self.client.patch(
+            f'/api/v1/challenges/{campaign_id}/',
+            json.dumps({'status': 'published'}),
+            content_type='application/json',
+        )
+        self.assertEqual(published.status_code, 200, published.content)
+
+        self.client.force_login(self.student)
+        run_cases.return_value = [{'stdout': '', 'stderr': ''}]
+        blank_out = self.post(f'/api/v1/challenges/{campaign_id}/levels/{level_id}/submit/', {
+            'answers': {str(q_id): 'pass'},
+        })
+        self.assertEqual(blank_out.status_code, 200, blank_out.content)
+        prog_detail = next(d for d in blank_out.json()['data']['result_details'] if d['question_id'] == q_id)
+        self.assertFalse(prog_detail['correct'])
+
+        run_cases.return_value = [{'stdout': '分词 成功\n', 'stderr': ''}]
+        valid_out = self.post(f'/api/v1/challenges/{campaign_id}/levels/{level_id}/submit/', {
+            'answers': {str(q_id): 'print("分词 成功")'},
+        })
+        self.assertEqual(valid_out.status_code, 200, valid_out.content)
+        prog_detail = next(d for d in valid_out.json()['data']['result_details'] if d['question_id'] == q_id)
+        self.assertTrue(prog_detail['correct'])

@@ -107,26 +107,31 @@ def _grade_programming_question(question, raw_answer, *, preview=False):
     source = str(raw_answer or '')
     if not source.strip():
         return source, False, Decimal('0'), {'correct_answer': '', 'test_results': []}
+    cases = list(question.test_cases) or [{'input': '', 'expected_output': '', 'is_hidden': False}]
     results = []
     passed = 0
     try:
         execution_results = execute_python_cases(
             source=source,
-            cases=[{'input': str(case.get('input', ''))} for case in question.test_cases],
+            cases=[{'input': str(case.get('input', ''))} for case in cases],
         )
     except CodeExecutionError as exc:
         execution_results = [
-            {'stdout': '', 'stderr': str(exc)} for _case in question.test_cases
+            {'stdout': '', 'stderr': str(exc)} for _case in cases
         ]
     for index, (case, result) in enumerate(
-        zip(question.test_cases, execution_results, strict=True), start=1,
+        zip(cases, execution_results, strict=True), start=1,
     ):
         hidden = bool(case.get('is_hidden', False))
         actual = _normalized_output(result['stdout'])
         expected = _normalized_output(case.get('expected_output', ''))
-        ok = not result['stderr'] and _outputs_match(
-            actual, expected, getattr(question, 'answer_config', {}),
-        )
+        if expected:
+            ok = not result['stderr'] and _outputs_match(
+                actual, expected, getattr(question, 'answer_config', {}),
+            )
+        else:
+            # 未配置期望输出（或未添加测试用例）时，运行无报错且产生非空标准输出即视为通过。
+            ok = not result['stderr'] and bool(actual)
         error_text = result['stderr']
         passed += int(ok)
         item = {'index': index, 'passed': ok, 'hidden': hidden}
@@ -140,13 +145,13 @@ def _grade_programming_question(question, raw_answer, *, preview=False):
             if result.get('error_line'):
                 item['error_line'] = result['error_line']
         results.append(item)
-    ratio = Decimal(passed) / Decimal(len(question.test_cases))
+    ratio = Decimal(passed) / Decimal(len(cases))
     awarded = (question.points * ratio).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-    return source, passed == len(question.test_cases), awarded, {
+    return source, passed == len(cases), awarded, {
         'correct_answer': '',
         'test_results': results,
         'passed_tests': passed,
-        'total_tests': len(question.test_cases),
+        'total_tests': len(cases),
     }
 
 

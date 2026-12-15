@@ -248,8 +248,8 @@ def validate_question_payload(attrs, instance=None):
             },
         )
     elif question_type == 'programming':
-        if not isinstance(test_cases, list) or not 1 <= len(test_cases) <= 20:
-            raise serializers.ValidationError({'test_cases': ['编程题需要 1 至 20 个测试用例']})
+        if not isinstance(test_cases, list) or len(test_cases) > 20:
+            raise serializers.ValidationError({'test_cases': ['编程题最多配置 20 个测试用例']})
         cleaned_cases = []
         for index, case in enumerate(test_cases, start=1):
             if not isinstance(case, dict):
@@ -278,9 +278,10 @@ def validate_question_payload(attrs, instance=None):
             rules.validated_data.pop('preview_failed', None)
         else:
             rules.validated_data.pop('preview_pending', None)
+        effective_case_count = len(cleaned_cases) or 1
         if 'preview_failed' in rules.validated_data:
             rules.validated_data['preview_failed'] = sorted({
-                n for n in rules.validated_data['preview_failed'] if n <= len(cleaned_cases)
+                n for n in rules.validated_data['preview_failed'] if n <= effective_case_count
             })
             if not rules.validated_data['preview_failed']:
                 rules.validated_data.pop('preview_failed')
@@ -341,7 +342,9 @@ class RunCodeSerializer(serializers.Serializer):
 
 
 class ProgrammingPreviewSerializer(RunCodeSerializer):
-    test_cases = serializers.ListField(child=serializers.DictField(), min_length=1, max_length=20)
+    test_cases = serializers.ListField(
+        child=serializers.DictField(), required=False, default=list, max_length=20,
+    )
     answer_config = serializers.DictField(required=False, default=dict)
 
     def validate(self, attrs):

@@ -80,12 +80,12 @@ class StandardQuestionStrictGradingTests(SimpleTestCase):
 class CodeExecutorCommandTests(SimpleTestCase):
     def test_output_limit_allows_final_newline_but_never_passes_a_truncated_prefix(self):
         response = subprocess.run(
-            [sys.executable, '-I', '-S', '-c', _CONTAINER_RUNNER],
+            [sys.executable, '-X', 'utf8', '-I', '-S', '-c', _CONTAINER_RUNNER],
             input=json.dumps({
                 'source': 'print(input())', 'output_limit': 32,
                 'cases': [{'input': 'a' * 32}, {'input': 'a' * 33}, {'input': 'ok'}],
             }),
-            capture_output=True, text=True, check=True, timeout=5,
+            capture_output=True, text=True, encoding='utf-8', check=True, timeout=5,
         )
         full, overflow, normal = json.loads(response.stdout)['results']
         self.assertEqual(full['stderr'], '')
@@ -113,9 +113,9 @@ class CodeExecutorCommandTests(SimpleTestCase):
         ):
             with self.subTest(kind=kind):
                 response = subprocess.run(
-                    [sys.executable, '-I', '-S', '-c', _CONTAINER_RUNNER],
+                    [sys.executable, '-X', 'utf8', '-I', '-S', '-c', _CONTAINER_RUNNER],
                     input=json.dumps({'source': source, 'cases': [{'input': ''}, {'input': 'a'}]}),
-                    capture_output=True, text=True, check=True, timeout=5,
+                    capture_output=True, text=True, encoding='utf-8', check=True, timeout=5,
                 )
                 results = json.loads(response.stdout)['results']
                 self.assertEqual(len(results), 2)
@@ -610,3 +610,74 @@ class PracticeLifecycleApiTests(TestCase):
         down = self.post_json(run_url, trial)
         self.assertEqual(down.status_code, 503)
         self.assertEqual(down.json()['error']['code'], 'code_sandbox_unavailable')
+
+    @patch('practice.services.execute_python_cases')
+    def test_programming_optional_test_cases_require_non_empty_output_and_no_error(self, execute_python_cases):
+        practice_id = self.create_practice()
+        # 1. Question with 0 test cases and no starter code is allowed
+        created_empty = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'programming',
+            'prompt': '使用 jieba 对任意中文文本分词并打印结果',
+            'options': [], 'correct_answer': '', 'answer_config': {},
+            'programming_language': 'python', 'starter_code': '',
+            'points': '50.00', 'order': 1, 'test_cases': [],
+        })
+        self.assertEqual(created_empty.status_code, 201, created_empty.content)
+        q_empty_id = created_empty.json()['data']['id']
+
+        # 2. Question with input-only test case (blank expected_output) is allowed
+        created_input_only = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'programming',
+            'prompt': '读取输入并输出分词结果',
+            'options': [], 'correct_answer': '', 'answer_config': {},
+            'programming_language': 'python', 'starter_code': '',
+            'points': '50.00', 'order': 2,
+            'test_cases': [{'input': '自然语言处理\n', 'expected_output': '', 'is_hidden': False}],
+        })
+        self.assertEqual(created_input_only.status_code, 201, created_input_only.content)
+        q_input_id = created_input_only.json()['data']['id']
+
+        # Teacher preview also works with 0 test cases
+        execute_python_cases.return_value = [{'stdout': '自然语言 处理\n', 'stderr': ''}]
+        preview_ok = self.post_json('/api/v1/programming/preview/', {
+            'source': 'print("自然语言 处理")', 'test_cases': [], 'answer_config': {},
+        })
+        self.assertEqual(preview_ok.status_code, 200, preview_ok.content)
+        self.assertEqual(preview_ok.json()['data']['passed_tests'], 1)
+        self.assertEqual(preview_ok.json()['data']['total_tests'], 1)
+
+        execute_python_cases.return_value = [{'stdout': '   \n', 'stderr': ''}]
+        preview_blank = self.post_json('/api/v1/programming/preview/', {
+            'source': 'pass', 'test_cases': [], 'answer_config': {},
+        })
+        self.assertEqual(preview_blank.status_code, 200, preview_blank.content)
+        self.assertEqual(preview_blank.json()['data']['passed_tests'], 0)
+
+        self.publish_practice(practice_id)
+        self.client.force_login(self.student)
+
+        # Student submits pass (empty output) and crashing code -> both fail (0%)
+        execute_python_cases.side_effect = [
+            [{'stdout': '', 'stderr': ''}],
+            [{'stdout': 'ok\n', 'stderr': 'ZeroDivisionError', 'error_line': 1}],
+        ]
+        failed = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {str(q_empty_id): 'pass', str(q_input_id): '1 / 0'},
+        })
+        self.assertEqual(failed.status_code, 200, failed.content)
+        self.assertEqual(failed.json()['data']['percentage'], '0.00')
+        self.assertFalse(failed.json()['data']['passed'])
+        self.assertEqual(failed.json()['data']['result_details'][0]['passed_tests'], 0)
+        self.assertEqual(failed.json()['data']['result_details'][0]['total_tests'], 1)
+
+        # Student submits valid programs with non-empty output and no stderr -> both pass (100%)
+        execute_python_cases.side_effect = [
+            [{'stdout': '自然语言 处理\n', 'stderr': ''}],
+            [{'stdout': '自然语言 处理\n', 'stderr': ''}],
+        ]
+        passed = self.post_json(f'/api/v1/practices/{practice_id}/submit/', {
+            'answers': {str(q_empty_id): 'print("自然语言 处理")', str(q_input_id): 'print(input())'},
+        })
+        self.assertEqual(passed.status_code, 200, passed.content)
+        self.assertEqual(passed.json()['data']['percentage'], '100.00')
+        self.assertTrue(passed.json()['data']['passed'])

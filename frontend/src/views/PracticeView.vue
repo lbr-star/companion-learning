@@ -163,7 +163,12 @@ function questionTypeText(type: QuestionType) {
 }
 function displayAnswer(value: string | string[]) { return Array.isArray(value) ? value.join('、') : value || '未作答' }
 function configuredAnswerText(item: Question) {
-  if (item.question_type === 'programming') return `${item.test_cases?.length ?? 0} 个测试用例`
+  if (item.question_type === 'programming') {
+    const cases = item.test_cases ?? []
+    if (!cases.length) return '开放运行校验（无报错且有非空输出）'
+    const openCount = cases.filter((c) => !c.expected_output.trim()).length
+    return openCount ? `${cases.length} 个用例（含 ${openCount} 个非空输出校验）` : `${cases.length} 个测试用例`
+  }
   if (item.answer_config?.strict_code) return '代码答案（严格匹配格式）'
   if (['multiple_choice', 'fill_blank', 'short_answer'].includes(item.question_type)) {
     return item.answer_config?.accepted_answers?.join('、') || '未配置'
@@ -353,7 +358,7 @@ onMounted(load)
           <div v-else-if="questionForm.question_type === 'single_choice'" class="form-field"><label>正确答案</label><select v-model="questionForm.correct_answer" required><option value="" disabled>请选择正确选项</option><option v-for="option in choiceOptions" :key="option" :value="option">{{ option }}</option></select></div>
           <div v-else-if="['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type)" class="form-field full"><label>{{ questionForm.question_type === 'multiple_choice' ? '正确选项（每行一个）' : questionForm.strict_code ? '标准代码片段（完整填写，保留缩进和换行）' : '可接受答案（每行一个）' }}</label><PythonCodeEditor v-if="questionForm.question_type !== 'multiple_choice' && questionForm.strict_code" v-model="questionForm.correct_answers_text" min-height="160px" placeholder="请输入标准 Python 代码片段" aria-label="标准代码片段" /><textarea v-else v-model="questionForm.correct_answers_text" required spellcheck="false" /><template v-if="questionForm.question_type !== 'multiple_choice'"><label class="inline-check"><input v-model="questionForm.strict_code" type="checkbox" /> 代码片段格式（适合补全代码，按文本严格匹配）</label><small class="muted">需要学生提交完整程序时，请选择“Python 编程题”，系统只按测试用例输出判分。</small><label v-if="!questionForm.strict_code" class="inline-check"><input v-model="questionForm.case_sensitive" type="checkbox" /> 区分英文大小写</label></template></div>
           <div v-if="questionForm.question_type === 'programming'" class="form-field full"><label>初始代码模板（可选，学生进入作答时自动预填）</label><PythonCodeEditor v-model="questionForm.starter_code" min-height="160px" placeholder="# 可选：为学生预置 import、函数签名或示例读取代码&#10;import jieba&#10;&#10;text = input().strip()&#10;print(' '.join(jieba.lcut(text)))" aria-label="初始代码模板" /><small class="muted">留空时学生从空白编辑器开始编写。</small></div>
-          <div v-if="questionForm.question_type === 'programming'" class="form-field full test-editor"><div class="test-heading"><label>测试用例（只比较运行输出，不比较代码写法）</label><button type="button" class="button ghost compact" :disabled="questionForm.test_cases.length >= 20" @click="addTestCase">添加用例</button></div><article v-for="(test, index) in questionForm.test_cases" :key="index" class="test-case"><strong>用例 {{ index + 1 }}</strong><textarea v-model="test.input" placeholder="标准输入" /><textarea v-model="test.expected_output" placeholder="期望输出" required /><label class="inline-check"><input v-model="test.is_hidden" type="checkbox" /> 隐藏用例</label><button type="button" class="button danger compact" @click="removeTestCase(index)">移除</button></article><p v-if="!questionForm.test_cases.length" class="muted">至少添加一个测试用例。学生可以使用任意正确写法；代码从标准输入读取，系统仅核对标准输出。</p></div>
+          <div v-if="questionForm.question_type === 'programming'" class="form-field full test-editor"><div class="test-heading"><label>测试用例（可选，不填则仅校验运行无报错且有非空输出）</label><button type="button" class="button ghost compact" :disabled="questionForm.test_cases.length >= 20" @click="addTestCase">添加用例</button></div><article v-for="(test, index) in questionForm.test_cases" :key="index" class="test-case"><strong>用例 {{ index + 1 }}</strong><textarea v-model="test.input" placeholder="标准输入（可选）" /><textarea v-model="test.expected_output" placeholder="期望输出（可选，留空仅校验无报错且有非空输出）" /><label class="inline-check"><input v-model="test.is_hidden" type="checkbox" /> 隐藏用例</label><button type="button" class="button danger compact" @click="removeTestCase(index)">移除</button></article><p v-if="!questionForm.test_cases.length || questionForm.test_cases.some((t) => !t.expected_output.trim())" class="answer-warning">当前未配置期望输出：提交时将仅校验代码运行无报错且产生非空输出，不会核对输出内容正确性。</p><p v-else class="muted">学生可以使用任意正确写法；代码从标准输入读取，系统按期望输出核对结果。</p></div>
           <ProgrammingPreview v-if="questionForm.question_type === 'programming'" ref="preview"
             :key="editingQuestionId ?? 'new'" v-model="outputRules" :cases="questionForm.test_cases" :existing="!!editingQuestionId"
             :disabled="saving || questionLocked" />
@@ -389,7 +394,7 @@ onMounted(load)
               <textarea :id="`practice-input-${question.id}`" v-model="codeInputs[question.id]" @input="delete codeOutputs[question.id]" class="text-answer code-input" rows="2" maxlength="10000" :disabled="saving || runningQuestion === question.id" placeholder="模拟标准输入（input() 读取的内容），留空表示无输入" spellcheck="false" />
               <div class="actions">
                 <button type="button" class="button ghost" :disabled="saving || runningQuestion !== null || !selected.can_attempt || !stringAnswer(question.id).trim()" @click="runCode(question.id)">{{ runningQuestion === question.id ? '运行中…' : '运行代码 (Ctrl+Enter)' }}</button>
-                <small>试运行不计入成绩；提交后按测试用例实际输出自动判分</small>
+                <small>试运行不计入成绩；提交后自动运行并判分</small>
               </div>
               <div v-if="codeOutputs[question.id]" class="code-output" aria-live="polite">
                 <strong>运行输出</strong>
@@ -407,7 +412,7 @@ onMounted(load)
             <PythonCodeEditor v-if="detail.question_type === 'programming' && typeof detail.answer === 'string' && submittedError(detail)"
               :key="result.id" :model-value="detail.answer" disabled aria-label="提交时的代码" min-height="130px"
               :error-line="submittedError(detail)?.error_line" :error-text="submittedError(detail)?.error" />
-            <div v-if="detail.test_results?.length" class="test-results"><article v-for="test in detail.test_results" :key="test.index" :class="test.passed ? 'test-pass' : 'test-fail'"><strong>用例 {{ test.index }} · {{ test.passed ? '通过' : '未通过' }}{{ test.hidden ? '（隐藏）' : '' }}</strong><template v-if="!test.hidden"><small>输入：{{ test.input || '空' }}</small><small>期望：{{ test.expected_output || '空' }}</small><small>实际：{{ test.actual_output || '空' }}</small><small v-if="test.error">错误：{{ test.error }}</small></template></article></div><small>{{ detail.explanation || '暂无解析' }}</small></li></ol>
+            <div v-if="detail.test_results?.length" class="test-results"><article v-for="test in detail.test_results" :key="test.index" :class="test.passed ? 'test-pass' : 'test-fail'"><strong>用例 {{ test.index }} · {{ test.passed ? '通过' : '未通过' }}{{ test.hidden ? '（隐藏）' : '' }}</strong><template v-if="!test.hidden"><small>输入：{{ test.input || '空' }}</small><small>期望：{{ test.expected_output || '运行无报错且有非空输出' }}</small><small>实际：{{ test.actual_output || '空' }}</small><small v-if="!test.passed && !test.error && !test.expected_output" class="wrong">未产生标准输出，请使用 print 输出结果</small><small v-if="test.error">错误：{{ test.error }}</small></template></article></div><small>{{ detail.explanation || '暂无解析' }}</small></li></ol>
 
           <section v-if="wrongDetails.length" class="ai-tutor-panel" aria-live="polite">
             <header><div><p class="eyebrow">AI WRONG-ANSWER COACH</p><h2>小叮当错题辅导</h2></div><span>{{ wrongDetails.length }} 道错题</span></header>
