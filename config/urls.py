@@ -66,6 +66,7 @@ from homework.views import (
 from prestudy.views import (
     PreviewExportView,
     PreviewProgressView,
+    PreviewPublishToClassesView,
     PreviewRecordListView,
     PreviewTaskDetailView,
     PreviewTaskListView,
@@ -196,6 +197,7 @@ urlpatterns = [
     path('api/v1/assignments/<int:assignment_id>/submissions/<int:student_id>/attachment/', SubmissionAttachmentView.as_view(), name='api-submission-attachment'),
     path('api/v1/prestudy/tasks/', PreviewTaskListView.as_view(), name='api-prestudy-tasks'),
     path('api/v1/prestudy/tasks/<int:task_id>/', PreviewTaskDetailView.as_view(), name='api-prestudy-task-detail'),
+    path('api/v1/prestudy/tasks/<int:task_id>/publish-to/', PreviewPublishToClassesView.as_view(), name='api-prestudy-publish-to'),
     path('api/v1/prestudy/tasks/<int:task_id>/progress/', PreviewProgressView.as_view(), name='api-prestudy-progress'),
     path('api/v1/prestudy/tasks/<int:task_id>/records/', PreviewRecordListView.as_view(), name='api-prestudy-records'),
     path('api/v1/prestudy/tasks/<int:task_id>/export/', PreviewExportView.as_view(), name='api-prestudy-export'),

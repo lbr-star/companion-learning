@@ -61,7 +61,8 @@ class CourseSerializer(serializers.ModelSerializer):
         if links is None:
             links = obj.class_links.select_related('learning_class').all()
         return [
-            {'id': link.learning_class_id, 'code': link.learning_class.code, 'name': link.learning_class.name}
+            {'id': link.learning_class_id, 'code': link.learning_class.code, 'name': link.learning_class.name,
+             'is_active': link.learning_class.is_active}
             for link in links
         ]
 

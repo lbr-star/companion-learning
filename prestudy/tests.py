@@ -58,6 +58,114 @@ class PreviewLifecycleApiTests(TestCase):
     def post_json(self, path, data):
         return self.client.post(path, json.dumps(data), content_type='application/json')
 
+    def add_class(self, code='PRECLS2'):
+        group = LearningClass.objects.create(
+            code=code, name=code, academic_year='2026-2027', owner=self.teacher,
+        )
+        CourseClass.objects.create(course=self.course, learning_class=group)
+        return group
+
+    def multi_payload(self, group, status='published'):
+        return {
+            'course': self.course.id, 'class_ids': [self.learning_class.pk, group.pk, group.pk],
+            'knowledge_point': self.point.id, 'title': '阅读', 'instructions': '记录疑问',
+            'status': status,
+        }
+
+    def test_multiple_classes_share_content_but_not_records_or_closure(self):
+        group = self.add_class()
+        Enrollment.objects.filter(student=self.other_student).update(learning_class=group)
+        self.client.force_login(self.teacher)
+        base = '/api/v1/prestudy/tasks/'
+        response = self.post_json(base, self.multi_payload(group))
+        self.assertEqual(response.status_code, 201, response.content)
+        first = PreviewTask.objects.get(learning_class=self.learning_class)
+        second = PreviewTask.objects.get(learning_class=group)
+        self.assertIsNotNone(first.publication_group)
+        self.assertEqual(first.publication_group, second.publication_group)
+        self.client.force_login(self.other_student)
+        visible = self.client.get(base + '?grouped=1').json()['data']['items']
+        self.assertEqual([row['id'] for row in visible], [second.pk])
+        self.assertNotIn('publications', visible[0])
+        self.assertNotIn('draft_class_ids', visible[0])
+        self.assertEqual(self.post_json(base + f'{first.pk}/progress/', {'progress': 50}).status_code, 404)
+        self.assertEqual(self.post_json(base + f'{second.pk}/progress/', {'progress': 100}).status_code, 200)
+        self.client.force_login(self.teacher)
+        data = self.client.get(base + '?grouped=1&page_size=1').json()['data']
+        self.assertEqual(data['count'], 1)
+        rows = data['items'][0]['publications']
+        self.assertEqual([(p['learning_class_id'], p['completed_count']) for p in rows],
+                         [(self.learning_class.pk, 0), (group.pk, 1)])
+        for task, count in ((first, 0), (second, 1)):
+            roster = self.client.get(base + f'{task.pk}/records/').json()['data']
+            self.assertEqual(roster['completed_count'], count)
+            report = self.client.get(base + f'{task.pk}/export/')
+            sheet = load_workbook(BytesIO(report.content), read_only=True).active
+            self.assertEqual(sheet['B3'].value, task.learning_class.name)
+            self.assertEqual(sheet['B7'].value, count)
+        self.assertEqual(self.client.delete(base + f'{first.pk}/').status_code, 200)
+        updated = self.client.patch(base + f'{second.pk}/', {'title': '新标题'}, content_type='application/json')
+        self.assertEqual(updated.status_code, 200, updated.content)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual((first.title, first.status, second.status), ('新标题', 'closed', 'published'))
+        self.assertEqual(PreviewRecord.objects.get(task=second).progress, 100)
+
+    def test_multiclass_draft_remembers_selection_until_published(self):
+        self.client.force_login(self.teacher)
+        group = self.add_class()
+        base = '/api/v1/prestudy/tasks/'
+        self.assertEqual(self.post_json(base, self.multi_payload(group, 'draft')).status_code, 201)
+        task = PreviewTask.objects.get()
+        item = self.client.get(base + '?grouped=1').json()['data']['items'][0]
+        self.assertEqual(item['draft_class_ids'], [self.learning_class.pk, group.pk])
+        published = self.client.patch(base + f'{task.pk}/', {'status': 'published'}, content_type='application/json')
+        self.assertEqual(published.status_code, 200, published.content)
+        self.assertEqual(PreviewTask.objects.filter(status='published', draft_class_ids__isnull=True).count(), 2)
+
+    def test_existing_task_can_be_extended_without_duplicates_or_lost_progress(self):
+        task_id = self.create_task()
+        old = PreviewRecord.objects.create(task_id=task_id, student=self.student, progress=75)
+        group = self.add_class()
+        url = f'/api/v1/prestudy/tasks/{task_id}/publish-to/'
+        payload = {'class_ids': [group.pk, group.pk, self.learning_class.pk]}
+        self.client.force_login(self.other_teacher)
+        self.assertEqual(self.post_json(url, payload).status_code, 404)
+        self.client.force_login(self.student)
+        self.assertEqual(self.post_json(url, payload).status_code, 403)
+        self.client.force_login(self.teacher)
+        for invalid in ([], [group.pk, 999999]):
+            self.assertEqual(self.post_json(url, {'class_ids': invalid}).status_code, 400)
+        self.assertEqual(PreviewTask.objects.count(), 1)
+        first = self.post_json(url, payload)
+        self.assertEqual(first.json()['data']['published_class_ids'], [group.pk])
+        again = self.post_json(url, payload)
+        self.assertEqual(again.json()['data']['published_class_ids'], [])
+        self.assertEqual(PreviewTask.objects.count(), 2)
+        old.refresh_from_db()
+        self.assertEqual((old.task_id, old.progress), (task_id, 75))
+
+    def test_invalid_target_rejects_entire_batch_and_drafts_can_change_classes(self):
+        self.client.force_login(self.teacher)
+        base = '/api/v1/prestudy/tasks/'
+        group = self.add_class()
+        payload = self.multi_payload(group)
+        group.is_active = False
+        group.save(update_fields=['is_active'])
+        rejected = self.post_json(base, payload)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertFalse(PreviewTask.objects.exists())
+        other = self.add_class('PRECLS3')
+        CourseClass.objects.filter(learning_class=other).delete()
+        self.assertEqual(self.post_json(base, self.multi_payload(other)).status_code, 400)
+        self.assertFalse(PreviewTask.objects.exists())
+        task_id = self.create_task(status='draft')
+        target = self.add_class('PRECLS4')
+        published = self.post_json(base + f'{task_id}/publish-to/', {'class_ids': [target.pk]})
+        self.assertEqual(published.status_code, 200, published.content)
+        task = PreviewTask.objects.get()
+        self.assertEqual((task.pk, task.learning_class_id, task.status), (task_id, target.pk, 'published'))
+
     def create_task(self, status='published', due_at=None):
         self.client.force_login(self.teacher)
         response = self.post_json('/api/v1/prestudy/tasks/', {

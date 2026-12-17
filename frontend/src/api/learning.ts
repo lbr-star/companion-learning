@@ -28,7 +28,7 @@ export interface Course {
   teacher_name: string
   class_count: number
   knowledge_point_count: number
-  classes: Array<{ id: number; code: string; name: string }>
+  classes: Array<{ id: number; code: string; name: string; is_active?: boolean }>
   is_active: boolean
 }
 

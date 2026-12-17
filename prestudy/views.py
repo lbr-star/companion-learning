@@ -1,6 +1,8 @@
+from collections import defaultdict
 from io import BytesIO
 from urllib.parse import quote
 
+from django.db import transaction
 from django.db.models import (
     Case, Count, ExpressionWrapper, F, FloatField, IntegerField, OuterRef,
     Prefetch, Q, Subquery, Sum, Value, When,
@@ -20,12 +22,13 @@ from core.pagination import paginated_response
 from .models import PreviewRecord, PreviewTask
 from .selectors import manageable_preview_tasks, visible_preview_tasks
 from .serializers import (
+    ManagerPreviewTaskSerializer,
     PreviewProgressSerializer,
     PreviewRecordSerializer,
     PreviewTaskSerializer,
     PreviewTaskWriteSerializer,
 )
-from .services import save_preview_progress
+from .services import save_preview_progress, save_task_publications
 
 
 def preview_task_queryset(user):
@@ -123,6 +126,36 @@ def preview_roster(task):
     }
 
 
+def attach_publications(items, user):
+    groups = {row['publication_group'] for row in items if row['publication_group']}
+    publications = defaultdict(list)
+    fields = ('id', 'learning_class_id', 'status', 'student_count', 'completed_count',
+              'started_count', 'average_progress', 'question_count')
+    if groups:
+        rows = preview_task_queryset(user).filter(publication_group__in=groups).order_by('id')
+        for row in rows.values(*fields, 'course_id', 'publication_group', 'learning_class__name'):
+            key = (row.pop('course_id'), str(row.pop('publication_group')))
+            row['learning_class_name'] = row.pop('learning_class__name')
+            publications[key].append(row)
+    for item in items:
+        group = item.pop('publication_group')
+        item['publications'] = publications[(item['course_id'], group)] if group else [
+            {field: item[field] for field in (*fields, 'learning_class_name')}
+        ]
+
+
+def locked_task(user, task_id):
+    tasks = manageable_preview_tasks(user).select_related(None)
+    target = tasks.filter(pk=task_id).values('course_id', 'publication_group').first()
+    if not target:
+        return None
+    # Always lock a shared task in the same order, even when editing different classes.
+    if target['publication_group']:
+        rows = tasks.filter(**target).order_by('pk').select_for_update()
+        return next((row for row in list(rows) if row.pk == task_id), None)
+    return tasks.select_for_update().filter(pk=task_id).first()
+
+
 class PreviewTaskListView(APIView):
     def get(self, request):
         queryset = preview_task_queryset(request.user)
@@ -132,10 +165,19 @@ class PreviewTaskListView(APIView):
             value = request.query_params.get(parameter)
             if value:
                 queryset = queryset.filter(**{field: value})
-        return paginated_response(
-            request, queryset, PreviewTaskSerializer,
+        grouped = role_for(request.user) in {'teacher', 'admin'} and request.query_params.get('grouped') == '1'
+        if grouped:
+            first = queryset.filter(
+                publication_group=OuterRef('publication_group'), course_id=OuterRef('course_id'),
+            ).order_by('pk').values('pk')[:1]
+            queryset = queryset.filter(Q(publication_group=None) | Q(pk=Subquery(first)))
+        response = paginated_response(
+            request, queryset, ManagerPreviewTaskSerializer if grouped else PreviewTaskSerializer,
             serializer_context={'request': request},
         )
+        if grouped and response.status_code == 200:
+            attach_publications(response.data['data']['items'], request.user)
+        return response
 
     def post(self, request):
         if role_for(request.user) not in {'admin', 'teacher'}:
@@ -143,7 +185,7 @@ class PreviewTaskListView(APIView):
         serializer = PreviewTaskWriteSerializer(data=request.data, context={'request': request})
         if not serializer.is_valid():
             return invalid(request, serializer)
-        task = serializer.save(created_by=request.user)
+        task, _ = save_task_publications(serializer=serializer, teacher=request.user)
         task.student_count = Enrollment.objects.filter(
             learning_class=task.learning_class, status=Enrollment.Status.ACTIVE,
         ).count()
@@ -164,10 +206,11 @@ class PreviewTaskDetailView(APIView):
             return error(request, 'not_found', '预习任务不存在', status=404)
         return success(request, PreviewTaskSerializer(task, context={'request': request}).data)
 
+    @transaction.atomic
     def patch(self, request, task_id):
         if role_for(request.user) not in {'admin', 'teacher'}:
             return error(request, 'permission_denied', '无权修改预习任务', status=403)
-        task = manageable_preview_tasks(request.user).filter(pk=task_id).first()
+        task = locked_task(request.user, task_id)
         if not task:
             return error(request, 'not_found', '预习任务不存在或无权管理', status=404)
         serializer = PreviewTaskWriteSerializer(
@@ -175,7 +218,7 @@ class PreviewTaskDetailView(APIView):
         )
         if not serializer.is_valid():
             return invalid(request, serializer)
-        serializer.save()
+        save_task_publications(serializer=serializer, teacher=request.user)
         task = preview_task_queryset(request.user).get(pk=task.pk)
         return success(
             request, PreviewTaskSerializer(task, context={'request': request}).data,
@@ -191,6 +234,32 @@ class PreviewTaskDetailView(APIView):
         task.status = PreviewTask.Status.CLOSED
         task.save(update_fields=('status', 'updated_at'))
         return success(request, message='预习任务已关闭')
+
+
+class PreviewPublishToClassesView(APIView):
+    allowed_roles = {'teacher', 'admin'}
+
+    @transaction.atomic
+    def post(self, request, task_id):
+        if not isinstance(request.data, dict):
+            return error(request, 'invalid_request', '请提供要发布的班级列表')
+        task = locked_task(request.user, task_id)
+        if not task:
+            return error(request, 'not_found', '预习任务不存在或无权管理', status=404)
+        draft = task.status == PreviewTask.Status.DRAFT
+        serializer = PreviewTaskWriteSerializer(
+            task, data={'class_ids': request.data.get('class_ids'), 'status': PreviewTask.Status.PUBLISHED},
+            partial=True, context={'request': request},
+        )
+        if not serializer.is_valid():
+            return invalid(request, serializer)
+        task, published = save_task_publications(serializer=serializer, teacher=request.user)
+        if draft:
+            published.insert(0, task.learning_class_id)
+        return success(request, {
+            'published_class_ids': published,
+            'existing_class_ids': sorted(set(serializer.target_class_ids) - set(published)),
+        })
 
 
 class PreviewProgressView(APIView):
