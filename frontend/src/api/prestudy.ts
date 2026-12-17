@@ -44,11 +44,18 @@ export interface PreviewTask {
   question_count: number
   my_record: PreviewRecord | null
   can_update: boolean
+  publications?: PreviewPublication[]
+  draft_class_ids?: number[] | null
 }
+
+export type PreviewPublication = Pick<PreviewTask,
+  'id' | 'learning_class_id' | 'learning_class_name' | 'status' | 'student_count' |
+  'started_count' | 'completed_count' | 'average_progress' | 'question_count'>
 
 export interface PreviewTaskPayload {
   course: number
-  learning_class: number
+  learning_class?: number
+  class_ids?: number[]
   knowledge_point: number | null
   title: string
   instructions: string
@@ -86,7 +93,13 @@ export interface PreviewRoster {
 }
 
 export const prestudyApi = {
-  tasks: () => request<Paginated<PreviewTask>>('/prestudy/tasks/?page_size=100'),
+  tasks: (grouped = false) => request<Paginated<PreviewTask>>(
+    '/prestudy/tasks/?page_size=100' + (grouped ? '&grouped=1' : ''),
+  ),
+  publishToClasses: (id: number, class_ids: number[]) =>
+    request<{ published_class_ids: number[]; existing_class_ids: number[] }>(`/prestudy/tasks/${id}/publish-to/`, {
+      method: 'POST', body: JSON.stringify({ class_ids }),
+    }),
   createTask: (payload: PreviewTaskPayload) => request<PreviewTask>('/prestudy/tasks/', {
     method: 'POST', body: JSON.stringify(payload),
   }),

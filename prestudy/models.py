@@ -16,6 +16,9 @@ class PreviewTask(models.Model):
     learning_class = models.ForeignKey(
         LearningClass, on_delete=models.PROTECT, related_name='preview_tasks',
     )
+    # Keep one editable draft. Published classes each own their records and status.
+    draft_class_ids = models.JSONField(null=True, blank=True, editable=False)
+    publication_group = models.UUIDField(null=True, editable=False)
     knowledge_point = models.ForeignKey(
         KnowledgePoint, on_delete=models.PROTECT, null=True, blank=True,
         related_name='preview_tasks',
@@ -41,6 +44,11 @@ class PreviewTask(models.Model):
         verbose_name = '预习任务'
         verbose_name_plural = '预习任务'
         ordering = ('-created_at', '-id')
+        constraints = [
+            models.UniqueConstraint(
+                fields=('publication_group', 'learning_class'), name='unique_preview_group_class',
+            ),
+        ]
         indexes = [
             models.Index(fields=('learning_class', 'status', 'due_at'), name='pre_class_status_due'),
             models.Index(fields=('course', 'status'), name='pre_course_status'),

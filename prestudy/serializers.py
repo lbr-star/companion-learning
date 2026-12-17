@@ -91,13 +91,24 @@ class PreviewTaskSerializer(serializers.ModelSerializer):
         )
 
 
+class ManagerPreviewTaskSerializer(PreviewTaskSerializer):
+    class Meta(PreviewTaskSerializer.Meta):
+        fields = PreviewTaskSerializer.Meta.fields + ('publication_group', 'draft_class_ids')
+
+
 class PreviewTaskWriteSerializer(serializers.ModelSerializer):
+    class_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), min_length=1, max_length=100,
+        required=False, write_only=True,
+    )
+
     class Meta:
         model = PreviewTask
         fields = (
             'course', 'learning_class', 'knowledge_point', 'title', 'instructions',
-            'resource_url', 'estimated_minutes', 'due_at', 'status',
+            'resource_url', 'estimated_minutes', 'due_at', 'status', 'class_ids',
         )
+        extra_kwargs = {'learning_class': {'required': False}}
 
     def validate(self, attrs):
         request = self.context['request']
@@ -112,10 +123,28 @@ class PreviewTaskWriteSerializer(serializers.ModelSerializer):
 
         if not course or not manageable_courses(request.user).filter(pk=course.pk).exists():
             raise serializers.ValidationError({'course': ['课程不存在或无权管理']})
-        if not learning_class or not CourseClass.objects.filter(
-            course=course, learning_class=learning_class, learning_class__is_active=True,
-        ).exists():
-            raise serializers.ValidationError({'learning_class': ['班级未绑定到该课程或已停用']})
+        ids = attrs.get('class_ids')
+        draft = not self.instance or self.instance.status == PreviewTask.Status.DRAFT
+        if ids is None and draft and self.instance and 'learning_class' not in attrs:
+            ids = self.instance.draft_class_ids
+        if ids is None:
+            if not learning_class:
+                raise serializers.ValidationError({'learning_class': ['请至少选择一个班级']})
+            ids = [learning_class.pk]
+        ids = list(dict.fromkeys(ids))
+        if not draft and 'class_ids' in attrs and status != PreviewTask.Status.PUBLISHED:
+            raise serializers.ValidationError({'class_ids': ['已关闭的预习不能追加班级']})
+        eligible = {link.learning_class_id: link.learning_class for link in CourseClass.objects.filter(
+            course=course, learning_class_id__in=ids, learning_class__is_active=True,
+        ).select_related('learning_class')}
+        if set(eligible) != set(ids):
+            raise serializers.ValidationError({'class_ids': ['只能选择已绑定本课程的启用班级']})
+        if draft:
+            if 'learning_class' in attrs and learning_class.pk not in ids:
+                raise serializers.ValidationError({'class_ids': ['发布班级与所选班级不一致']})
+            attrs['learning_class'] = eligible[ids[0]]
+        attrs.pop('class_ids', None)
+        self.target_class_ids = ids
         if knowledge_point and not KnowledgePoint.objects.filter(
             pk=knowledge_point.pk, course=course,
         ).exists():
