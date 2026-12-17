@@ -109,7 +109,6 @@ class PreviewTaskWriteSerializer(serializers.ModelSerializer):
             'knowledge_point', getattr(self.instance, 'knowledge_point', None),
         )
         status = attrs.get('status', getattr(self.instance, 'status', PreviewTask.Status.DRAFT))
-        due_at = attrs.get('due_at', getattr(self.instance, 'due_at', None))
 
         if not course or not manageable_courses(request.user).filter(pk=course.pk).exists():
             raise serializers.ValidationError({'course': ['课程不存在或无权管理']})
@@ -156,11 +155,6 @@ class PreviewTaskWriteSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'knowledge_point': ['请选择课程三级目录中的知识点']})
             if not knowledge_point.is_published:
                 raise serializers.ValidationError({'knowledge_point': ['只能关联已发布的三级知识点']})
-        if (
-            status == PreviewTask.Status.PUBLISHED and due_at and due_at <= timezone.now()
-            and (self.instance is None or 'due_at' in attrs or 'status' in attrs)
-        ):
-            raise serializers.ValidationError({'due_at': ['发布预习的截止时间必须晚于当前时间']})
         return attrs
 
 

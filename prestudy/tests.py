@@ -58,7 +58,7 @@ class PreviewLifecycleApiTests(TestCase):
     def post_json(self, path, data):
         return self.client.post(path, json.dumps(data), content_type='application/json')
 
-    def create_task(self, status='published'):
+    def create_task(self, status='published', due_at=None):
         self.client.force_login(self.teacher)
         response = self.post_json('/api/v1/prestudy/tasks/', {
             'course': self.course.id,
@@ -68,11 +68,39 @@ class PreviewLifecycleApiTests(TestCase):
             'instructions': '阅读知识点并记录疑问',
             'resource_url': 'https://example.com/material',
             'estimated_minutes': 20,
-            'due_at': (timezone.now() + timedelta(days=1)).isoformat(),
+            'due_at': (due_at or timezone.now() + timedelta(days=1)).isoformat(),
             'status': status,
         })
         self.assertEqual(response.status_code, 201)
         return response.json()['data']['id']
+
+    def test_teacher_can_publish_and_edit_past_due_tasks(self):
+        past = timezone.now() - timedelta(days=1)
+        task_id = self.create_task(due_at=past)
+        self.assertEqual(PreviewTask.objects.get(pk=task_id).due_at, past)
+        earlier = past - timedelta(days=1)
+        edited = self.client.patch(
+            f'/api/v1/prestudy/tasks/{task_id}/',
+            {'status': 'published', 'due_at': earlier.isoformat(), 'title': '补录预习'},
+            content_type='application/json',
+        )
+        self.assertEqual(edited.status_code, 200, edited.content)
+        self.assertEqual(PreviewTask.objects.get(pk=task_id).due_at, earlier)
+
+    def test_publishing_expired_draft_preserves_student_deadline(self):
+        past = timezone.now() - timedelta(days=1)
+        task_id = self.create_task(status='draft', due_at=past)
+        path = f'/api/v1/prestudy/tasks/{task_id}/'
+        published = self.client.patch(path, {'status': 'published'}, content_type='application/json')
+        self.assertEqual(published.status_code, 200, published.content)
+        self.assertEqual(PreviewTask.objects.get(pk=task_id).due_at, past)
+
+        self.client.force_login(self.student)
+        task = self.client.get('/api/v1/prestudy/tasks/').json()['data']['items'][0]
+        self.assertFalse(task['can_update'])
+        response = self.post_json(path + 'progress/', {'progress': 10})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['error']['code'], 'preview_expired')
 
     def test_student_progress_reaches_teacher_roster(self):
         task_id = self.create_task()
