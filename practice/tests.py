@@ -159,6 +159,7 @@ class CodeExecutorCommandTests(SimpleTestCase):
         CODE_EXECUTOR_ENABLED=True,
         CODE_EXECUTOR_CPUS='0',
         CODE_EXECUTOR_MEMORY='384m',
+        CODE_EXECUTOR_MEMORY_SWAP='384m',
         CODE_EXECUTOR_TMPFS_SIZE='32m',
     )
     @patch('practice.code_executor.shutil.which', return_value='/usr/bin/docker')
@@ -174,12 +175,24 @@ class CodeExecutorCommandTests(SimpleTestCase):
         self.assertNotIn('--cpus', command)
         self.assertIn('--memory', command)
         self.assertEqual(command[command.index('--memory') + 1], '384m')
+        self.assertIn('--memory-swap', command)
+        self.assertEqual(command[command.index('--memory-swap') + 1], '384m')
         self.assertIn('--pids-limit', command)
         self.assertIn('/tmp:rw,noexec,nosuid,size=32m', command)
         self.assertIn('OPENBLAS_NUM_THREADS=1', command)
         self.assertIn('-I', command)
         self.assertNotIn('-S', command)
         self.assertEqual(result[0]['stdout'], '42\n')
+
+    @override_settings(CODE_EXECUTOR_ENABLED=True, CODE_EXECUTOR_MEMORY='512m')
+    @patch('practice.code_executor.shutil.which', return_value='/usr/bin/docker')
+    @patch('practice.code_executor.subprocess.run')
+    def test_oom_exit_code_137_returns_clear_memory_limit_message(self, run, _which):
+        run.return_value.returncode = 137
+        run.return_value.stdout = ''
+        run.return_value.stderr = ''
+        with self.assertRaisesMessage(CodeExecutionError, '程序内存超出限制（512m）'):
+            _execute_python_cases_unlocked(source='x = [0] * 10**9', cases=[{'input': ''}])
 
     @patch('practice.code_executor.single_process_group_slot', side_effect=PermissionError)
     def test_resource_lock_failure_is_reported_as_sandbox_unavailable(self, _slot):
