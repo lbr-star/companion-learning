@@ -9,6 +9,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 image_tag="${CODE_EXECUTOR_IMAGE:-companion-nlp-judge:py312}"
 pip_index_url="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+torch_index_url="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}"
 nltk_archive=""
 cleanup_zips=0
 
@@ -55,6 +56,7 @@ trap cleanup EXIT
 docker build \
   -f "$repo_root/deploy/nlp-judge.Dockerfile" \
   --build-arg "PIP_INDEX_URL=${pip_index_url}" \
+  --build-arg "TORCH_INDEX_URL=${torch_index_url}" \
   -t "$image_tag" \
   "$repo_root"
 
@@ -71,7 +73,7 @@ import contextlib, io, json, resource, time
 t0 = time.perf_counter()
 out, err = io.StringIO(), io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-    import jieba, numpy as np, pandas as pd, nltk
+    import jieba, numpy as np, pandas as pd, nltk, torch
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.metrics.pairwise import cosine_similarity
     from nltk.corpus import stopwords
@@ -85,9 +87,10 @@ with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
     sw = len(stopwords.words("english"))
     lemma = WordNetLemmatizer().lemmatize("studies", pos="n")
     pos = nltk.pos_tag(["Natural", "language"])
+    t_sum = float(torch.tensor([1.0, 2.0]).sum().item())
     rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     elapsed = time.perf_counter() - t0
-    print(f"OK pd={pd.__version__} df_sum={df_sum} segs={len(segs)} sim={sim:.2f} toks={len(toks)} sw={sw} lemma={lemma} pos={len(pos)} rss={rss_mb:.1f}MB dt={elapsed:.2f}s")
+    print(f"OK pd={pd.__version__} torch={torch.__version__} t_sum={t_sum:.1f} df_sum={df_sum} segs={len(segs)} sim={sim:.2f} toks={len(toks)} sw={sw} lemma={lemma} pos={len(pos)} rss={rss_mb:.1f}MB dt={elapsed:.2f}s")
 res = {"stdout": out.getvalue(), "stderr": err.getvalue()}
 print(json.dumps(res, ensure_ascii=False))
 assert res["stderr"] == "", f"Non-empty stderr: {res}"
