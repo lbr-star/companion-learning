@@ -190,7 +190,7 @@ class CodeExecutorCommandTests(SimpleTestCase):
     def test_oom_exit_code_137_returns_clear_memory_limit_message(self, run, _which):
         run.return_value.returncode = 137
         run.return_value.stdout = ''
-        run.return_value.stderr = ''
+        run.return_value.stderr = 'WARNING: docker cli warning'
         with self.assertRaisesMessage(CodeExecutionError, '程序内存超出限制（512m）'):
             _execute_python_cases_unlocked(source='x = [0] * 10**9', cases=[{'input': ''}])
 
