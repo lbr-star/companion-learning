@@ -149,7 +149,7 @@ def _execute_python_cases_unlocked(*, source, cases):
         detail = (completed.stderr or completed.stdout).strip()
         if 'docker daemon' in detail.lower() or 'pipe' in detail.lower():
             raise SandboxUnavailable('Docker 未启动，编程题判题环境不可用')
-        if completed.returncode == 137 and not detail:
+        if completed.returncode == 137:
             raise CodeExecutionError(f'程序内存超出限制（{memory_limit}）或被强制终止，请检查是否存在大数据死循环')
         raise CodeExecutionError((detail or '容器执行失败')[:output_limit])
     try:
