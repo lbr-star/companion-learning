@@ -1,4 +1,4 @@
-# NLP 课程编程题判题容器镜像（离线内置 jieba / numpy / pandas / scikit-learn / nltk 及常用 NLTK 语料）
+# NLP 课程编程题判题容器镜像（离线内置 jieba / numpy / pandas / scikit-learn / nltk / CPU-only PyTorch 及常用 NLTK 语料）
 #
 # 离线可复现构建流程（国内云服务器推荐，避免构建期访问 GitHub/jsDelivr 超时）：
 #   1. 在网络通畅的开发机准备离线语料压缩包：
@@ -21,13 +21,15 @@
 
 FROM python:3.12-slim
 
-ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 ARG NLTK_DATA_BASE_URL=https://cdn.jsdelivr.net/gh/nltk/nltk_data@gh-pages/packages
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     NLTK_DATA=/usr/local/share/nltk_data \
+    TORCH_HOME=/tmp/torch \
     OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
@@ -38,7 +40,11 @@ RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" \
     "numpy>=1.26,<3" \
     "pandas>=2.2,<3" \
     "scikit-learn>=1.5,<2" \
-    "nltk>=3.9,<4"
+    "nltk>=3.9,<4" \
+    && pip install --no-cache-dir \
+       --index-url "${TORCH_INDEX_URL}" \
+       --extra-index-url "${PIP_INDEX_URL}" \
+       "torch>=2.5,<2.9"
 
 # 优先使用本地预先放入 deploy/nlp-judge-nltk/ 的离线语料压缩包；缺失时再回退到在线下载
 COPY deploy/nlp-judge-nltk /tmp/nltk_zips
@@ -73,7 +79,7 @@ RUN python -c "import jieba, pathlib; \
     s = s.replace('default_logger.setLevel(logging.DEBUG)', 'default_logger.setLevel(logging.WARNING)', 1); \
     s = s.replace('self.cache_file = None', \"self.cache_file = '/usr/local/share/jieba.cache'\", 1); \
     p.write_text(s, encoding='utf-8')" \
-    && python -m compileall -f -q /usr/local/lib/python3.12/site-packages/jieba /usr/local/lib/python3.12/site-packages/pandas \
-    && chmod -R a+rX /usr/local/lib/python3.12/site-packages/jieba /usr/local/lib/python3.12/site-packages/pandas \
+    && python -m compileall -f -q /usr/local/lib/python3.12/site-packages/jieba /usr/local/lib/python3.12/site-packages/pandas /usr/local/lib/python3.12/site-packages/torch \
+    && chmod -R a+rX /usr/local/lib/python3.12/site-packages/jieba /usr/local/lib/python3.12/site-packages/pandas /usr/local/lib/python3.12/site-packages/torch \
     && python -c "import jieba; jieba.initialize()" \
     && chmod 644 /usr/local/share/jieba.cache
