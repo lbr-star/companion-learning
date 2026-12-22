@@ -155,6 +155,38 @@ class CodeExecutorCommandTests(SimpleTestCase):
         self.assertEqual(details['passed_tests'], 1)
         self.assertIn('print(a * b)', source)
 
+    @patch('practice.services.execute_python_cases')
+    def test_unchanged_starter_code_submission_is_rejected_without_running_sandbox(self, execute_python_cases):
+        starter = 'def solve():\n    # TODO\n    pass\nprint(solve())\n'
+        question = SimpleNamespace(
+            test_cases=[],
+            starter_code=starter,
+            points=Decimal('100.00'),
+        )
+
+        # Exact untouched starter_code -> 0 points, sandbox not even called
+        _, correct, awarded, details = _grade_programming_question(question, starter)
+        self.assertFalse(correct)
+        self.assertEqual(awarded, Decimal('0'))
+        self.assertEqual(details['passed_tests'], 0)
+        self.assertIn('初始代码模板', details['test_results'][0]['error'])
+        execute_python_cases.assert_not_called()
+
+        # Adding only comments and blank lines -> still rejected
+        tweaked = starter + '\n# just a comment\n   \n'
+        _, correct2, awarded2, _ = _grade_programming_question(question, tweaked)
+        self.assertFalse(correct2)
+        self.assertEqual(awarded2, Decimal('0'))
+        execute_python_cases.assert_not_called()
+
+        # Real code edit -> runs sandbox normally
+        execute_python_cases.return_value = [{'stdout': '42\n', 'stderr': ''}]
+        edited = starter.replace('pass', 'return 42')
+        _, correct3, awarded3, _ = _grade_programming_question(question, edited)
+        self.assertTrue(correct3)
+        self.assertEqual(awarded3, Decimal('100.00'))
+        execute_python_cases.assert_called_once()
+
     @override_settings(
         CODE_EXECUTOR_ENABLED=True,
         CODE_EXECUTOR_CPUS='0',

@@ -1,4 +1,6 @@
+import io
 import re
+import tokenize
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 
 from django.db import transaction
@@ -103,11 +105,57 @@ def _outputs_match(actual, expected, config):
     return True
 
 
+_IGNORED_TOKEN_TYPES = {
+    tokenize.COMMENT,
+    tokenize.NL,
+    tokenize.NEWLINE,
+    tokenize.ENCODING,
+    tokenize.ENDMARKER,
+}
+
+
+def _code_signature(source):
+    normalized = str(source or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not normalized:
+        return ()
+    try:
+        return tuple(
+            (tok.type, tok.string)
+            for tok in tokenize.generate_tokens(io.StringIO(normalized).readline)
+            if tok.type not in _IGNORED_TOKEN_TYPES
+        )
+    except (tokenize.TokenError, IndentationError):
+        return (normalized,)
+
+
+def _is_unchanged_from_starter(source, starter_code):
+    starter = str(starter_code or '')
+    if not starter.strip():
+        return False
+    return _code_signature(source) == _code_signature(starter)
+
+
 def _grade_programming_question(question, raw_answer, *, preview=False):
     source = str(raw_answer or '')
     if not source.strip():
         return source, False, Decimal('0'), {'correct_answer': '', 'test_results': []}
     cases = list(question.test_cases) or [{'input': '', 'expected_output': '', 'is_hidden': False}]
+    starter_code = getattr(question, 'starter_code', '')
+    if not preview and _is_unchanged_from_starter(source, starter_code):
+        return source, False, Decimal('0'), {
+            'correct_answer': '',
+            'test_results': [{
+                'index': 1,
+                'passed': False,
+                'hidden': False,
+                'input': '',
+                'expected_output': '',
+                'actual_output': '',
+                'error': '请先完成初始代码模板中的任务后再提交，不能直接提交未修改的初始模板。',
+            }],
+            'passed_tests': 0,
+            'total_tests': len(cases),
+        }
     results = []
     passed = 0
     try:
