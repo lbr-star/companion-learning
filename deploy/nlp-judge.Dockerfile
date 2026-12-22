@@ -1,4 +1,4 @@
-# NLP 课程编程题判题容器镜像（离线内置 jieba / numpy / scikit-learn / nltk 及常用 NLTK 语料）
+# NLP 课程编程题判题容器镜像（离线内置 jieba / numpy / pandas / scikit-learn / nltk 及常用 NLTK 语料）
 #
 # 离线可复现构建流程（国内云服务器推荐，避免构建期访问 GitHub/jsDelivr 超时）：
 #   1. 在网络通畅的开发机准备离线语料压缩包：
@@ -36,6 +36,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" \
     "jieba==0.42.1" \
     "numpy>=1.26,<3" \
+    "pandas>=2.2,<3" \
     "scikit-learn>=1.5,<2" \
     "nltk>=3.9,<4"
 
@@ -72,7 +73,7 @@ RUN python -c "import jieba, pathlib; \
     s = s.replace('default_logger.setLevel(logging.DEBUG)', 'default_logger.setLevel(logging.WARNING)', 1); \
     s = s.replace('self.cache_file = None', \"self.cache_file = '/usr/local/share/jieba.cache'\", 1); \
     p.write_text(s, encoding='utf-8')" \
-    && python -m compileall -f -q /usr/local/lib/python3.12/site-packages/jieba \
-    && chmod -R a+rX /usr/local/lib/python3.12/site-packages/jieba \
+    && python -m compileall -f -q /usr/local/lib/python3.12/site-packages/jieba /usr/local/lib/python3.12/site-packages/pandas \
+    && chmod -R a+rX /usr/local/lib/python3.12/site-packages/jieba /usr/local/lib/python3.12/site-packages/pandas \
     && python -c "import jieba; jieba.initialize()" \
     && chmod 644 /usr/local/share/jieba.cache

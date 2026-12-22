@@ -313,6 +313,8 @@ CODE_EXECUTOR_IMAGE = os.environ.get('CODE_EXECUTOR_IMAGE', 'python:3.12-alpine'
 # the host process manager (for example systemd CPUQuota=50%).
 CODE_EXECUTOR_CPUS = os.environ.get('CODE_EXECUTOR_CPUS', '0.5').strip()
 CODE_EXECUTOR_MEMORY = os.environ.get('CODE_EXECUTOR_MEMORY', '64m').strip()
+# Empty means matching CODE_EXECUTOR_MEMORY so runaway containers cannot thrash host swap.
+CODE_EXECUTOR_MEMORY_SWAP = os.environ.get('CODE_EXECUTOR_MEMORY_SWAP', '').strip()
 CODE_EXECUTOR_PIDS_LIMIT = os.environ.get('CODE_EXECUTOR_PIDS_LIMIT', '64').strip()
 CODE_EXECUTOR_TMPFS_SIZE = os.environ.get('CODE_EXECUTOR_TMPFS_SIZE', '32m').strip()
 CODE_EXECUTOR_TOTAL_TIMEOUT = int(os.environ.get('CODE_EXECUTOR_TOTAL_TIMEOUT', '8'))

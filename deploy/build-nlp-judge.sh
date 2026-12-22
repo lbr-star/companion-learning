@@ -61,27 +61,32 @@ docker build \
 echo "=== Running offline NLP sandbox smoke test ==="
 docker run --rm \
   --network none --read-only \
-  --memory 512m --pids-limit 64 \
+  --memory 512m --memory-swap 512m --pids-limit 64 \
   --cap-drop ALL --security-opt no-new-privileges \
   --user 65534:65534 --workdir /tmp \
   --tmpfs /tmp:rw,noexec,nosuid,size=32m \
   -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e NUMEXPR_NUM_THREADS=1 \
   -i "$image_tag" python -I -c '
-import contextlib, io, json
+import contextlib, io, json, resource, time
+t0 = time.perf_counter()
 out, err = io.StringIO(), io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-    import jieba, numpy as np, nltk
+    import jieba, numpy as np, pandas as pd, nltk
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.metrics.pairwise import cosine_similarity
     from nltk.corpus import stopwords
     from nltk.stem import WordNetLemmatizer
     segs = jieba.lcut("自然语言处理是一门有趣的课程")
+    df = pd.read_csv(io.StringIO("word,cnt\n自然语言,2\n处理,1\n"))
+    df_sum = int(df["cnt"].sum())
     X = TfidfVectorizer().fit_transform([" ".join(segs), "自然语言 处理"])
     sim = float(cosine_similarity(X[0], X[1])[0, 0])
     toks = nltk.word_tokenize("Natural language processing is fun!")
     lemma = WordNetLemmatizer().lemmatize("studies", pos="n")
     pos = nltk.pos_tag(["Natural", "language"])
-    print(f"OK segs={len(segs)} sim={sim:.2f} toks={len(toks)} sw={len(stopwords.words(\x27english\x27))} lemma={lemma} pos={len(pos)}")
+    rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    elapsed = time.perf_counter() - t0
+    print(f"OK pd={pd.__version__} df_sum={df_sum} segs={len(segs)} sim={sim:.2f} toks={len(toks)} sw={len(stopwords.words(\x27english\x27))} lemma={lemma} pos={len(pos)} rss={rss_mb:.1f}MB dt={elapsed:.2f}s")
 res = {"stdout": out.getvalue(), "stderr": err.getvalue()}
 print(json.dumps(res, ensure_ascii=False))
 assert res["stderr"] == "", f"Non-empty stderr: {res}"
