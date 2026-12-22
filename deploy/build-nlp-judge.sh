@@ -82,11 +82,12 @@ with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
     X = TfidfVectorizer().fit_transform([" ".join(segs), "自然语言 处理"])
     sim = float(cosine_similarity(X[0], X[1])[0, 0])
     toks = nltk.word_tokenize("Natural language processing is fun!")
+    sw = len(stopwords.words("english"))
     lemma = WordNetLemmatizer().lemmatize("studies", pos="n")
     pos = nltk.pos_tag(["Natural", "language"])
     rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     elapsed = time.perf_counter() - t0
-    print(f"OK pd={pd.__version__} df_sum={df_sum} segs={len(segs)} sim={sim:.2f} toks={len(toks)} sw={len(stopwords.words(\x27english\x27))} lemma={lemma} pos={len(pos)} rss={rss_mb:.1f}MB dt={elapsed:.2f}s")
+    print(f"OK pd={pd.__version__} df_sum={df_sum} segs={len(segs)} sim={sim:.2f} toks={len(toks)} sw={sw} lemma={lemma} pos={len(pos)} rss={rss_mb:.1f}MB dt={elapsed:.2f}s")
 res = {"stdout": out.getvalue(), "stderr": err.getvalue()}
 print(json.dumps(res, ensure_ascii=False))
 assert res["stderr"] == "", f"Non-empty stderr: {res}"
