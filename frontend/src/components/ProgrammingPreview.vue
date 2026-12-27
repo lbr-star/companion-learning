@@ -4,7 +4,13 @@ import { ApiError } from '../api/client'
 import { previewProgram, type ProgrammingTestCase, type OutputRules, type PreviewResult, type TestResult } from '../api/practice'
 import PythonCodeEditor from './PythonCodeEditor.vue'
 
-const props = defineProps<{ cases: ProgrammingTestCase[]; disabled: boolean; existing: boolean }>()
+const props = defineProps<{
+  cases: ProgrammingTestCase[]
+  disabled: boolean
+  existing: boolean
+  ownerType?: 'practice' | 'challenge'
+  questionId?: number | null
+}>()
 const rules = defineModel<OutputRules>({ required: true })
 const reference = ref('')
 const editor = ref<InstanceType<typeof PythonCodeEditor>>()
@@ -58,7 +64,10 @@ async function run() {
   result.value = undefined
   selectedError.value = undefined
   try {
-    const data = await previewProgram(reference.value, props.cases, rules.value)
+    const data = await previewProgram(reference.value, props.cases, rules.value, {
+      owner_type: props.ownerType,
+      question_id: props.questionId,
+    })
     if (version !== revision) { feedback.value = '试运行期间配置已更改，请重新运行。'; return }
     result.value = data
     selectedError.value = data.test_results.find(test => test.error)

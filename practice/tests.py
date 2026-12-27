@@ -8,6 +8,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
@@ -781,3 +782,80 @@ class PracticeLifecycleApiTests(TestCase):
         self.assertEqual(passed.status_code, 200, passed.content)
         self.assertEqual(passed.json()['data']['percentage'], '100.00')
         self.assertTrue(passed.json()['data']['passed'])
+
+    @patch('practice.code_executor.shutil.which', return_value='/usr/bin/docker')
+    @patch('practice.code_executor.subprocess.run')
+    def test_programming_dataset_upload_gbk_limit_rbac_and_readonly_docker_mount(self, run, _which):
+        self.client.force_login(self.teacher)
+        practice_id = self.create_practice()
+        q_resp = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {
+            'question_type': 'programming', 'prompt': '读取 /data/news.csv', 'points': '10.00',
+            'order': 1, 'test_cases': [],
+        })
+        self.assertEqual(q_resp.status_code, 201, q_resp.content)
+        qid = q_resp.json()['data']['id']
+        url = f'/api/v1/practices/{practice_id}/questions/{qid}/datasets/'
+
+        # Reject invalid extension & binary file & oversize (> 512 KB)
+        bad_ext = SimpleUploadedFile('evil.py', b'print(1)', content_type='text/plain')
+        self.assertEqual(self.client.post(url, {'file': bad_ext}).status_code, 400)
+        bad_bin = SimpleUploadedFile('bin.txt', b'abc\x00def', content_type='text/plain')
+        self.assertEqual(self.client.post(url, {'file': bad_bin}).status_code, 400)
+        too_big = SimpleUploadedFile('big.csv', b'a' * (512 * 1024 + 10), content_type='text/csv')
+        self.assertEqual(self.client.post(url, {'file': too_big}).status_code, 400)
+
+        # Upload GBK-encoded CSV -> auto-converted to UTF-8
+        gbk_bytes = '标题,分类\r\n自然语言处理,NLP\r\n'.encode('gbk')
+        ok_upload = self.client.post(url, {
+            'file': SimpleUploadedFile('news.csv', gbk_bytes, content_type='text/csv'),
+        })
+        self.assertEqual(ok_upload.status_code, 201, ok_upload.content)
+        ds_id = ok_upload.json()['data']['id']
+        self.assertEqual(ok_upload.json()['data']['path'], '/data/news.csv')
+        self.assertIn('自然语言处理', ok_upload.json()['data']['preview'])
+
+        # Question list exposes dataset metadata without extra queries
+        q_list = self.client.get(f'/api/v1/practices/{practice_id}/questions/').json()['data']
+        self.assertEqual(len(q_list[0]['datasets']), 1)
+        self.assertEqual(q_list[0]['datasets'][0]['filename'], 'news.csv')
+
+        # Cross-teacher cannot upload or preview with another teacher's dataset
+        self.client.force_login(self.other_teacher)
+        self.assertEqual(self.client.post(url, {
+            'file': SimpleUploadedFile('x.txt', b'hi', content_type='text/plain'),
+        }).status_code, 404)
+        self.assertEqual(self.post_json('/api/v1/programming/preview/', {
+            'source': 'print(1)', 'test_cases': [], 'answer_config': {},
+            'owner_type': 'practice', 'question_id': qid,
+        }).status_code, 404)
+
+        # Teacher preview mounts -v <dir>:/data:ro into docker run
+        self.client.force_login(self.teacher)
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps({'results': [{'stdout': 'NLP\n', 'stderr': ''}]})
+        run.return_value.stderr = ''
+        preview = self.post_json('/api/v1/programming/preview/', {
+            'source': 'print(open("/data/news.csv").read())',
+            'test_cases': [], 'answer_config': {},
+            'owner_type': 'practice', 'question_id': qid,
+        })
+        self.assertEqual(preview.status_code, 200, preview.content)
+        cmd = run.call_args.args[0]
+        self.assertIn('-v', cmd)
+        self.assertTrue(cmd[cmd.index('-v') + 1].endswith(':/data:ro'))
+
+        # Publish and verify student can read content for Pyodide but cannot upload/delete
+        self.publish_practice(practice_id)
+        self.client.force_login(self.student)
+        self.assertEqual(self.client.post(url, {
+            'file': SimpleUploadedFile('s.txt', b'hi', content_type='text/plain'),
+        }).status_code, 403)
+        self.assertEqual(self.client.delete(f'{url}{ds_id}/').status_code, 403)
+        student_ds = self.client.get(f'{url}?include_content=1')
+        self.assertEqual(student_ds.status_code, 200, student_ds.content)
+        self.assertIn('自然语言处理,NLP', student_ds.json()['data']['items'][0]['content'])
+
+        # Teacher deletes dataset cleanly before any attempt
+        self.client.force_login(self.teacher)
+        self.assertEqual(self.client.delete(f'{url}{ds_id}/').status_code, 200)
+        self.assertEqual(self.client.get(url).json()['data']['items'], [])

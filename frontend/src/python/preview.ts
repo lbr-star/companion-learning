@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { ApiError } from '../api/client'
 import type { PracticeCodeOutput } from '../api/practice'
+import cnStopwordsText from './cn_stopwords.txt?raw'
 import workerSource from './preview.worker.js?raw'
 
 // The Python/JS bridge must never have the site's origin, cookies or storage.
@@ -10,7 +11,7 @@ const bootstrap = `<!doctype html>
 <script>
 addEventListener('message', event => {
   if (event.source !== parent) return
-  const { script, source, stdin } = event.data
+  const { script, source, stdin, datasets } = event.data
   const port = event.ports[0]
   const fail = () => port.postMessage({phase:'unavailable'})
   try {
@@ -20,8 +21,9 @@ addEventListener('message', event => {
       port.postMessage(e.data)
       if (['done', 'unavailable'].includes(e.data?.phase)) worker.terminate()
     }
+    worker.onmessageerror = fail
     port.onmessage = () => worker.terminate()
-    worker.postMessage({source, stdin})
+    worker.postMessage({source, stdin, datasets})
   } catch { fail() }
 }, {once:true})
 </script>`
@@ -32,7 +34,12 @@ export function usePythonPreview() {
   let cancel: (() => void) | undefined
   onBeforeUnmount(() => cancel?.())
 
-  function preview(source: string, stdin: string, server: () => Promise<PracticeCodeOutput>) {
+  function preview(
+    source: string,
+    stdin: string,
+    server: () => Promise<PracticeCodeOutput>,
+    datasets?: { filename: string; content: string }[],
+  ) {
     if (serverTrial.value) {
       trialStatus.value = '服务器运行中…'
       return server()
@@ -57,7 +64,12 @@ export function usePythonPreview() {
       frame.hidden = true
       frame.sandbox.add('allow-scripts')
       frame.srcdoc = bootstrap
-      frame.onload = () => frame.contentWindow?.postMessage({ script: workerSource, source, stdin }, '*', [port2])
+      frame.onload = () => {
+        const merged = [{ filename: 'cn_stopwords.txt', content: cnStopwordsText }, ...(datasets ?? [])]
+        frame.contentWindow?.postMessage(
+          { script: workerSource, source, stdin, datasets: merged }, '*', [port2],
+        )
+      }
       port1.onmessage = ({ data }) => {
         if (data?.phase === 'packages' && !started) {
           trialStatus.value = '正在加载数据分析库…'

@@ -103,6 +103,27 @@ export interface OutputRules {
   float_tolerance?: string
 }
 
+export interface ProgrammingDatasetSummary {
+  id: number
+  filename: string
+  path: string
+  size_bytes: number
+}
+
+export interface ProgrammingDatasetItem extends ProgrammingDatasetSummary {
+  preview: string
+  preview_truncated: boolean
+  updated_at: string | null
+  content?: string
+}
+
+export interface ProgrammingDatasetList {
+  items: ProgrammingDatasetItem[]
+  total_bytes: number
+  max_total_bytes: number
+  max_files: number
+}
+
 export interface Question {
   id: number
   practice_id?: number
@@ -115,6 +136,7 @@ export interface Question {
   test_cases?: ProgrammingTestCase[]
   programming_language?: string
   starter_code?: string
+  datasets?: ProgrammingDatasetSummary[]
   explanation?: string
   points: string
   order: number
@@ -151,9 +173,19 @@ export async function confirmProgrammingWarnings(kind: 'practices' | 'challenges
   return window.confirm(`发布前请检查以下编程题。\n${summary}${more ? '\n还有其他待检查的题目。' : ''}\n仍要发布吗？`)
 }
 
-export function previewProgram(source: string, test_cases: ProgrammingTestCase[], answer_config: OutputRules) {
+export function previewProgram(
+  source: string,
+  test_cases: ProgrammingTestCase[],
+  answer_config: OutputRules,
+  datasetOwner?: { owner_type?: 'practice' | 'challenge'; question_id?: number | null },
+) {
+  const payload: Record<string, unknown> = { source, test_cases, answer_config }
+  if (datasetOwner?.owner_type && datasetOwner?.question_id) {
+    payload.owner_type = datasetOwner.owner_type
+    payload.question_id = datasetOwner.question_id
+  }
   return request<PreviewResult>('/programming/preview/', {
-    method: 'POST', body: JSON.stringify({ source, test_cases, answer_config }),
+    method: 'POST', body: JSON.stringify(payload),
     signal: AbortSignal.timeout(35000),
   })
 }
@@ -180,6 +212,21 @@ export const practiceApi = {
   runCode: (practiceId: number, questionId: number, source: string, stdin: string) =>
     request<PracticeCodeOutput>(`/practices/${practiceId}/questions/${questionId}/run/`, {
       method: 'POST', body: JSON.stringify({ source, stdin }), signal: AbortSignal.timeout(35000),
+    }),
+  datasets: (practiceId: number, questionId: number, includeContent = false) =>
+    request<ProgrammingDatasetList>(
+      `/practices/${practiceId}/questions/${questionId}/datasets/${includeContent ? '?include_content=1' : ''}`,
+    ),
+  uploadDataset: (practiceId: number, questionId: number, file: File) => {
+    const body = new FormData()
+    body.append('file', file)
+    return request<ProgrammingDatasetItem>(`/practices/${practiceId}/questions/${questionId}/datasets/`, {
+      method: 'POST', body,
+    })
+  },
+  deleteDataset: (practiceId: number, questionId: number, datasetId: number) =>
+    request<Record<string, never>>(`/practices/${practiceId}/questions/${questionId}/datasets/${datasetId}/`, {
+      method: 'DELETE',
     }),
   submit: (id: number, answers: Record<string, string | string[]>) => request<Attempt>(`/practices/${id}/submit/`, {
     method: 'POST', body: JSON.stringify({ answers }), signal: AbortSignal.timeout(60000),

@@ -1,7 +1,10 @@
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from django.conf import settings
@@ -102,7 +105,58 @@ def check_judge_capacity():
         pass
 
 
-def _execute_python_cases_unlocked(*, source, cases):
+_BUILTIN_STOPWORDS_PATH = Path(__file__).resolve().parent / 'data' / 'cn_stopwords.txt'
+
+
+def _builtin_datasets():
+    try:
+        if _BUILTIN_STOPWORDS_PATH.is_file():
+            return [{'filename': 'cn_stopwords.txt', 'content': _BUILTIN_STOPWORDS_PATH.read_text(encoding='utf-8')}]
+    except OSError:
+        pass
+    return []
+
+
+@contextmanager
+def _mounted_dataset_dir(datasets):
+    merged = {item['filename']: item['content'] for item in _builtin_datasets()}
+    for item in (datasets or []):
+        filename = Path(str(item.get('filename', ''))).name
+        if not filename or filename in {'.', '..'}:
+            continue
+        merged[filename] = str(item.get('content', ''))
+    if not merged:
+        yield None
+        return
+    base_dir = Path(settings.RESOURCE_LOCK_DIR) / 'datasets'
+    base_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != 'nt':
+        try:
+            os.chmod(base_dir, 0o755)
+        except OSError:
+            pass
+    mount_dir = Path(tempfile.mkdtemp(prefix='data-', dir=str(base_dir)))
+    try:
+        for filename, content in merged.items():
+            target = mount_dir / filename
+            target.write_text(content, encoding='utf-8')
+            if os.name != 'nt':
+                os.chmod(target, 0o444)
+        if os.name != 'nt':
+            os.chmod(mount_dir, 0o555)
+        yield str(mount_dir)
+    finally:
+        if os.name != 'nt':
+            try:
+                os.chmod(mount_dir, 0o700)
+                for child in mount_dir.iterdir():
+                    os.chmod(child, 0o600)
+            except OSError:
+                pass
+        shutil.rmtree(mount_dir, ignore_errors=True)
+
+
+def _execute_python_cases_unlocked(*, source, cases, datasets=None):
     check_judge_capacity()
     if not isinstance(source, str) or not source.strip():
         raise CodeExecutionError('请提交 Python 代码')
@@ -124,38 +178,41 @@ def _execute_python_cases_unlocked(*, source, cases):
         resource_limits.extend(['--memory-swap', memory_swap])
     if cpu_limit not in {'', '0', 'none', 'off'}:
         resource_limits.extend(['--cpus', cpu_limit])
-    command = [
-        docker, 'run', '--rm', '--name', container_name,
-        '--network', 'none', '--read-only',
-        *resource_limits,
-        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-        '--user', '65534:65534', '--workdir', '/tmp',
-        '--tmpfs', f'/tmp:rw,noexec,nosuid,size={tmpfs_size}',
-        '-e', 'OPENBLAS_NUM_THREADS=1',
-        '-e', 'OMP_NUM_THREADS=1',
-        '-e', 'MKL_NUM_THREADS=1',
-        '-e', 'NUMEXPR_NUM_THREADS=1',
-        '-e', 'MPLCONFIGDIR=/tmp/matplotlib',
-        '-i', image, 'python', '-I', '-c', _CONTAINER_RUNNER,
-    ]
-    try:
-        completed = subprocess.run(
-            command,
-            input=json.dumps({'source': source, 'cases': cases, 'output_limit': output_limit}, ensure_ascii=False),
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        subprocess.run(
-            [docker, 'kill', container_name], capture_output=True, timeout=3, check=False,
-        )
-        raise CodeExecutionError('运行超时') from exc
-    except OSError as exc:
-        raise SandboxUnavailable('无法连接编程题判题环境') from exc
+    with _mounted_dataset_dir(datasets) as dataset_dir:
+        volume_args = ['-v', f'{dataset_dir}:/data:ro'] if dataset_dir else []
+        command = [
+            docker, 'run', '--rm', '--name', container_name,
+            '--network', 'none', '--read-only',
+            *resource_limits,
+            *volume_args,
+            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            '--user', '65534:65534', '--workdir', '/tmp',
+            '--tmpfs', f'/tmp:rw,noexec,nosuid,size={tmpfs_size}',
+            '-e', 'OPENBLAS_NUM_THREADS=1',
+            '-e', 'OMP_NUM_THREADS=1',
+            '-e', 'MKL_NUM_THREADS=1',
+            '-e', 'NUMEXPR_NUM_THREADS=1',
+            '-e', 'MPLCONFIGDIR=/tmp/matplotlib',
+            '-i', image, 'python', '-I', '-c', _CONTAINER_RUNNER,
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                input=json.dumps({'source': source, 'cases': cases, 'output_limit': output_limit}, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            subprocess.run(
+                [docker, 'kill', container_name], capture_output=True, timeout=3, check=False,
+            )
+            raise CodeExecutionError('运行超时') from exc
+        except OSError as exc:
+            raise SandboxUnavailable('无法连接编程题判题环境') from exc
 
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()
@@ -189,19 +246,22 @@ def _execute_python_cases_unlocked(*, source, cases):
     ]
 
 
-def execute_python_cases(*, source, cases):
+def execute_python_cases(*, source, cases, datasets=None):
     wait_seconds = getattr(settings, 'CODE_EXECUTOR_QUEUE_WAIT', 1)
     try:
         with single_process_group_slot('code-executor', timeout=wait_seconds):
-            return _execute_python_cases_unlocked(source=source, cases=cases)
+            return _execute_python_cases_unlocked(source=source, cases=cases, datasets=datasets)
     except ResourceBusy as exc:
         raise CodeExecutorBusy('判题服务繁忙，请稍后重试') from exc
     except OSError as exc:
         raise SandboxUnavailable('判题服务暂时不可用，请联系管理员') from exc
 
 
-def execute_python(*, source, stdin):
+def execute_python(*, source, stdin, datasets=None):
     from .models import JudgeJob
     if JudgeJob.objects.filter(state__in=['queued', 'running']).exists():
         raise CodeExecutorBusy('服务器正在处理正式提交，请先用浏览器试运行或稍后重试')
-    return execute_python_cases(source=source, cases=[{'input': stdin}])[0]
+    kwargs = {'source': source, 'cases': [{'input': stdin}]}
+    if datasets:
+        kwargs['datasets'] = datasets
+    return execute_python_cases(**kwargs)[0]

@@ -3,8 +3,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import { studentLocale } from '../i18n/studentLocale'
 import CourseCatalogSelector from '../components/CourseCatalogSelector.vue'
+import ProgrammingDatasetManager from '../components/ProgrammingDatasetManager.vue'
 import ProgrammingPreview from '../components/ProgrammingPreview.vue'
-import { confirmProgrammingWarnings, type AttemptDetail, type OutputRules } from '../api/practice'
+import StudentCodeHistory from '../components/StudentCodeHistory.vue'
+import StudentDatasetBar from '../components/StudentDatasetBar.vue'
+import { confirmProgrammingWarnings, type AttemptDetail, type OutputRules, type ProgrammingDatasetItem } from '../api/practice'
 import PythonCodeEditor from '../components/PythonCodeEditor.vue'
 import { aiApi, type TutoringFollowUp, type WrongQuestionTutoring } from '../api/ai'
 import { ApiError } from '../api/client'
@@ -12,11 +15,14 @@ import { learningApi, type Course } from '../api/learning'
 import { practiceApi, type Attempt, type Practice, type PracticeCodeOutput, type PracticeDashboardRow, type PracticePayload, type ProgrammingTestCase, type Question, type QuestionPayload, type QuestionType } from '../api/practice'
 import { useAuthStore } from '../stores/auth'
 
+import { useCodeDrafts } from '../python/drafts'
 import { usePythonPreview } from '../python/preview'
 import { useJudge } from '../api/judge'
 
 const { serverTrial, trialStatus, stopPreview, preview: runPreview } = usePythonPreview()
+const { draftStatus, loadDraft, saveDraft, resetDraft } = useCodeDrafts('practice')
 const { queueStatus, pending, submit: submitQueued } = useJudge<Attempt>()
+const datasetCache = ref<Record<number, ProgrammingDatasetItem[]>>({})
 const auth = useAuthStore()
 const practices = ref<Practice[]>([])
 const courses = ref<Course[]>([])
@@ -145,6 +151,11 @@ async function manageQuestions(item: Practice) {
   try { questions.value = await practiceApi.questions(item.id); resetQuestion() }
   catch (error) { errorMessage.value = errorText(error) }
 }
+async function refreshQuestions() {
+  if (!selected.value) return
+  try { questions.value = await practiceApi.questions(selected.value.id) }
+  catch { /* ignore refresh error */ }
+}
 async function publishPractice() {
   if (!selected.value || !questions.value.length) return
   if (!window.confirm(`确认发布练习“${selected.value.title}”吗？发布后学生即可开始作答。`)) return
@@ -225,13 +236,14 @@ async function exportClass(item: Practice) {
 function initAnswers() {
   codeInputs.value = {}
   codeOutputs.value = {}
+  datasetCache.value = {}
   runningQuestion.value = null
   Object.keys(answers).forEach((key) => delete answers[key])
   for (const question of questions.value) {
     answers[String(question.id)] = question.question_type === 'multiple_choice'
       ? []
       : question.question_type === 'programming'
-        ? (question.starter_code ?? '')
+        ? loadDraft(question.id, question.starter_code ?? '')
         : ''
   }
 }
@@ -242,14 +254,25 @@ function stringAnswer(questionId: number) {
 function setStringAnswer(questionId: number, value: string) {
   delete codeOutputs.value[questionId]
   answers[String(questionId)] = value
+  const q = questions.value.find((item) => item.id === questionId)
+  if (q?.question_type === 'programming') saveDraft(questionId, value)
 }
 function submittedError(detail: AttemptDetail) {
   return detail.test_results?.find(item => !item.hidden && item.error)
 }
 function resetStarterCode(question: Question) {
-  if (!question.starter_code) return
-  if (stringAnswer(question.id) !== question.starter_code && !window.confirm('确定恢复为老师提供的初始代码模板吗？当前代码将被覆盖。')) return
-  setStringAnswer(question.id, question.starter_code)
+  const starter = question.starter_code ?? ''
+  if (stringAnswer(question.id) !== starter && !window.confirm('确定放弃当前修改并恢复为老师提供的初始代码模板吗？')) return
+  delete codeOutputs.value[question.id]
+  answers[String(question.id)] = resetDraft(question.id, starter)
+}
+async function loadStudentDatasets(questionId: number, includeContent = false) {
+  if (!selected.value) return []
+  const cached = datasetCache.value[questionId]
+  if (cached && (!includeContent || cached.every((item) => typeof item.content === 'string'))) return cached
+  const res = await practiceApi.datasets(selected.value.id, questionId, includeContent)
+  datasetCache.value[questionId] = res.items
+  return res.items
 }
 async function runCode(questionId: number) {
   const source = answers[String(questionId)]
@@ -262,8 +285,15 @@ async function runCode(questionId: number) {
   errorMessage.value = ''
   try {
     const stdin = codeInputs.value[questionId] ?? ''
-    outputs[questionId] = await runPreview(source, stdin, () =>
-      practiceApi.runCode(practiceId, questionId, source, stdin))
+    const q = questions.value.find((item) => item.id === questionId)
+    let datasets: { filename: string; content: string }[] | undefined
+    if (!serverTrial.value && q?.datasets?.length) {
+      const loaded = await loadStudentDatasets(questionId, true)
+      datasets = loaded.map((item) => ({ filename: item.filename, content: item.content ?? '' }))
+    }
+    outputs[questionId] = await runPreview(
+      source, stdin, () => practiceApi.runCode(practiceId, questionId, source, stdin), datasets,
+    )
   } catch (error) {
     if (selected.value?.id === practiceId && outputs === codeOutputs.value) errorMessage.value = errorText(error)
   } finally { runningQuestion.value = null }
@@ -388,15 +418,18 @@ onMounted(load)
           <div v-else-if="['multiple_choice', 'fill_blank', 'short_answer'].includes(questionForm.question_type)" class="form-field full"><label>{{ questionForm.question_type === 'multiple_choice' ? '正确选项（每行一个）' : questionForm.strict_code ? '标准代码片段（完整填写，保留缩进和换行）' : '可接受答案（每行一个）' }}</label><PythonCodeEditor v-if="questionForm.question_type !== 'multiple_choice' && questionForm.strict_code" v-model="questionForm.correct_answers_text" min-height="160px" placeholder="请输入标准 Python 代码片段" aria-label="标准代码片段" /><textarea v-else v-model="questionForm.correct_answers_text" required spellcheck="false" /><template v-if="questionForm.question_type !== 'multiple_choice'"><label class="inline-check"><input v-model="questionForm.strict_code" type="checkbox" /> 代码片段格式（适合补全代码，按文本严格匹配）</label><small class="muted">需要学生提交完整程序时，请选择“Python 编程题”，系统只按测试用例输出判分。</small><label v-if="!questionForm.strict_code" class="inline-check"><input v-model="questionForm.case_sensitive" type="checkbox" /> 区分英文大小写</label></template></div>
           <div v-if="questionForm.question_type === 'programming'" class="form-field full"><label class="inline-check"><input v-model="useStarterCode" type="checkbox" @change="!useStarterCode && (questionForm.starter_code = '')" /> 为学生预置起始代码框架（⚠️ 学生答题时直接可见，请勿填写标准答案）</label><template v-if="useStarterCode"><p class="starter-danger">⚠️ 注意：此处代码会原样显示在学生代码框里！仅用于提供 import 或 TODO 挖空骨架；验证标答请用下方「教师试运行」，交卷后展示参考代码请填「答案解析」。</p><PythonCodeEditor v-model="questionForm.starter_code" min-height="150px" placeholder="# 仅填写学生可见的起始骨架，切勿写入完整答案&#10;import jieba&#10;&#10;def solve(text):&#10;    # TODO: 请在此补全你的代码&#10;    pass" aria-label="学生初始代码框架" /></template><small v-else class="muted">默认不预置代码，学生从空白编辑器开始编写。</small></div>
           <div v-if="questionForm.question_type === 'programming'" class="form-field full test-editor"><div class="test-heading"><label>测试用例（可选，不填则仅校验运行无报错且有非空输出）</label><button type="button" class="button ghost compact" :disabled="questionForm.test_cases.length >= 20" @click="addTestCase">添加用例</button></div><article v-for="(test, index) in questionForm.test_cases" :key="index" class="test-case"><strong>用例 {{ index + 1 }}</strong><textarea v-model="test.input" placeholder="标准输入（可选）" /><textarea v-model="test.expected_output" placeholder="期望输出（可选，留空仅校验无报错且有非空输出）" /><label class="inline-check"><input v-model="test.is_hidden" type="checkbox" /> 隐藏用例</label><button type="button" class="button danger compact" @click="removeTestCase(index)">移除</button></article><p v-if="!questionForm.test_cases.length || questionForm.test_cases.some((t) => !t.expected_output.trim())" class="answer-warning">当前未配置期望输出：提交时将仅校验代码运行无报错且产生非空输出，不会核对输出内容正确性。</p><p v-else class="muted">学生可以使用任意正确写法；代码从标准输入读取，系统按期望输出核对结果。</p></div>
+          <ProgrammingDatasetManager v-if="questionForm.question_type === 'programming'" owner-type="practice"
+            :practice-id="selected.id" :question-id="editingQuestionId" :disabled="saving || questionLocked"
+            @changed="refreshQuestions" />
           <ProgrammingPreview v-if="questionForm.question_type === 'programming'" ref="preview"
             :key="editingQuestionId ?? 'new'" v-model="outputRules" :cases="questionForm.test_cases" :existing="!!editingQuestionId"
-            :disabled="saving || questionLocked" />
+            owner-type="practice" :question-id="editingQuestionId" :disabled="saving || questionLocked" />
           <div class="form-field"><label>排序</label><input v-model.number="questionForm.order" type="number" min="0" /></div>
           <div class="form-field full"><label>答案解析</label><textarea v-model="questionForm.explanation" /></div>
           <div class="actions form-field full"><button class="button primary" :disabled="saving">{{ editingQuestionId ? '保存修改' : '添加题目' }}</button><button v-if="editingQuestionId" type="button" class="button ghost" @click="resetQuestion">取消编辑</button><button type="button" class="button ghost" @click="showQuestionPanel = false; selected = null">返回列表</button></div>
         </form>
         <section v-else class="card panel locked-panel"><h2>题目已锁定</h2><p>练习已关闭或已经产生学生作答。为保证历史成绩可追溯，不能继续新增、修改或删除题目。</p></section>
-        <section class="card panel"><h2>已有题目</h2><ol class="question-list"><li v-for="item in questions" :key="item.id"><strong>{{ item.prompt }}</strong><small>{{ questionTypeText(item.question_type) }} · {{ item.points }} 分 · 答案：{{ configuredAnswerText(item) }}</small><div v-if="!questionLocked" class="actions"><button class="button ghost compact" @click="editQuestion(item)">编辑</button><button class="button danger compact" @click="deleteQuestion(item)">删除</button></div></li><li v-if="!questions.length" class="muted">暂无题目，请先添加题目后再发布练习。</li></ol></section>
+        <section class="card panel"><h2>已有题目</h2><ol class="question-list"><li v-for="item in questions" :key="item.id"><strong>{{ item.prompt }}</strong><small>{{ questionTypeText(item.question_type) }} · {{ item.points }} 分<template v-if="item.datasets?.length"> · {{ item.datasets.length }} 个数据集</template> · 答案：{{ configuredAnswerText(item) }}</small><div v-if="!questionLocked" class="actions"><button class="button ghost compact" @click="editQuestion(item)">编辑</button><button class="button danger compact" @click="deleteQuestion(item)">删除</button></div></li><li v-if="!questions.length" class="muted">暂无题目，请先添加题目后再发布练习。</li></ol></section>
       </section>
 
       <section v-if="isManager && showStats && selected" class="card panel"><div class="section-heading"><div><h2>{{ selected.title }} · 全班练习情况</h2><p class="muted">全班 {{ dashboardRows.length }} 人，{{ selected.participant_count }} 人已参与，共 {{ selected.attempt_count }} 次作答</p></div><div class="actions"><button class="button primary" :disabled="exporting" @click="exportClass(selected)">{{ exporting ? '导出中…' : '导出全班数据' }}</button><button class="button ghost" @click="showStats = false; selected = null">返回列表</button></div></div><h3>学生完成概览</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>学生</th><th>尝试次数</th><th>最佳成绩</th><th>状态</th></tr></thead><tbody><tr v-for="row in dashboardRows" :key="row.student_id"><td>{{ row.student_name }}<br /><small>{{ row.student_number }}</small></td><td>{{ row.attempt_count }}</td><td>{{ row.best_percentage ? `${row.best_percentage}%` : '—' }}</td><td><span class="status" :class="{ off: !row.passed }">{{ row.status }}</span></td></tr></tbody></table></div><h3 class="history-title">历次作答明细</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>学生</th><th>次数</th><th>得分</th><th>百分比</th><th>结果</th><th>时间</th></tr></thead><tbody><tr v-for="attempt in attempts" :key="attempt.id"><td>{{ attempt.student_name }}<br /><small>{{ attempt.student_number }}</small></td><td>第 {{ attempt.attempt_number }} 次</td><td>{{ attempt.score }} / {{ attempt.total_score }}</td><td>{{ attempt.percentage }}%</td><td><span class="status" :class="{ off: !attempt.passed }">{{ attempt.passed ? '通过' : '未通过' }}</span></td><td>{{ dateText(attempt.submitted_at) }}</td></tr><tr v-if="!attempts.length"><td colspan="6" class="muted">暂无作答记录。</td></tr></tbody></table></div></section>
@@ -414,6 +447,8 @@ onMounted(load)
             <PythonCodeEditor v-else-if="question.question_type === 'short_answer' && question.answer_format === 'code'" :model-value="stringAnswer(question.id)" min-height="200px" placeholder="请按标准代码格式填写，空格、缩进和换行均参与判分" :aria-label="`第 ${index + 1} 题代码作答`" @update:model-value="setStringAnswer(question.id, $event)" />
             <textarea v-else-if="question.question_type === 'short_answer'" v-model="answers[String(question.id)]" class="text-answer" rows="4" placeholder="填写简答内容" spellcheck="false" />
             <div v-else class="code-workspace">
+              <StudentDatasetBar :datasets="question.datasets ?? []"
+                :load-details="() => loadStudentDatasets(question.id)" />
               <div class="code-toolbar">
                 <label class="code-note">试运行环境
                   <select v-model="serverTrial" :disabled="saving || runningQuestion !== null" @change="codeOutputs = {}">
@@ -421,8 +456,14 @@ onMounted(load)
                     <option :value="true">服务器 · 分词 / NLTK / PyTorch</option>
                   </select>
                 </label>
-                <button v-if="question.starter_code" type="button" class="button ghost compact" :disabled="saving || runningQuestion === question.id" @click="resetStarterCode(question)">恢复初始模板</button>
+                <div class="actions">
+                  <small v-if="draftStatus[question.id]" class="draft-note">{{ draftStatus[question.id] }}</small>
+                  <button v-if="question.starter_code" type="button" class="button ghost compact" :disabled="saving || runningQuestion === question.id" @click="resetStarterCode(question)">恢复初始模板</button>
+                </div>
               </div>
+              <StudentCodeHistory :question-id="question.id" :attempts="attempts"
+                :disabled="saving || runningQuestion === question.id"
+                @load-code="setStringAnswer(question.id, $event)" />
               <PythonCodeEditor :model-value="stringAnswer(question.id)" min-height="240px" :error-line="codeOutputs[question.id]?.error_line" :error-text="codeOutputs[question.id]?.stderr" :disabled="saving || runningQuestion === question.id" placeholder="# 在此编写 Python 代码，按 Ctrl+Enter 可快速试运行&#10;text = input().strip()&#10;print(text)" :aria-label="`第 ${index + 1} 题 Python 代码`" @update:model-value="setStringAnswer(question.id, $event)" @run="runCode(question.id)" />
               <label :for="`practice-input-${question.id}`" class="code-input-label">试运行输入（可选）</label>
               <textarea :id="`practice-input-${question.id}`" v-model="codeInputs[question.id]" @input="delete codeOutputs[question.id]" class="text-answer code-input" rows="2" maxlength="10000" :disabled="saving || runningQuestion === question.id" placeholder="模拟标准输入（input() 读取的内容），留空表示无输入" spellcheck="false" />

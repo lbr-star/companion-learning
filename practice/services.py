@@ -13,7 +13,8 @@ from .code_executor import (
     SandboxUnavailable,
     execute_python_cases,
 )
-from .models import Attempt, Practice, Question
+from .datasets import load_question_datasets
+from .models import Attempt, Practice, ProgrammingDataset, Question
 
 
 def _normalized_text(value, *, case_sensitive=False):
@@ -135,7 +136,19 @@ def _is_unchanged_from_starter(source, starter_code):
     return _code_signature(source) == _code_signature(starter)
 
 
-def _grade_programming_question(question, raw_answer, *, preview=False):
+def _question_datasets(question):
+    qid = getattr(question, 'pk', None)
+    if not qid:
+        return []
+    model_name = type(question).__name__
+    if model_name == 'Question':
+        return load_question_datasets(ProgrammingDataset.OwnerType.PRACTICE, qid)
+    if model_name == 'ChallengeQuestion':
+        return load_question_datasets(ProgrammingDataset.OwnerType.CHALLENGE, qid)
+    return []
+
+
+def _grade_programming_question(question, raw_answer, *, preview=False, datasets=None):
     source = str(raw_answer or '')
     if not source.strip():
         return source, False, Decimal('0'), {'correct_answer': '', 'test_results': []}
@@ -156,13 +169,14 @@ def _grade_programming_question(question, raw_answer, *, preview=False):
             'passed_tests': 0,
             'total_tests': len(cases),
         }
+    active_datasets = _question_datasets(question) if datasets is None else datasets
     results = []
     passed = 0
     try:
-        execution_results = execute_python_cases(
-            source=source,
-            cases=[{'input': str(case.get('input', ''))} for case in cases],
-        )
+        kwargs = {'source': source, 'cases': [{'input': str(case.get('input', ''))} for case in cases]}
+        if active_datasets:
+            kwargs['datasets'] = active_datasets
+        execution_results = execute_python_cases(**kwargs)
     except CodeExecutionError as exc:
         execution_results = [
             {'stdout': '', 'stderr': str(exc)} for _case in cases

@@ -1,6 +1,6 @@
 // Loaded as text into an opaque-origin sandbox. Each run gets a fresh interpreter.
 const base = 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/'
-self.onmessage = async ({ data: { source, stdin } }) => {
+self.onmessage = async ({ data: { source, stdin, datasets } }) => {
   try {
     importScripts(base + 'pyodide.js')
     const py = await loadPyodide({ indexURL: base })
@@ -15,6 +15,14 @@ self.onmessage = async ({ data: { source, stdin } }) => {
     if (modules.length) {
       self.postMessage({ phase: 'packages', modules })
       await py.loadPackage(modules)
+    }
+    if (Array.isArray(datasets) && datasets.length) {
+      py.FS.mkdirTree('/data')
+      for (const item of datasets) {
+        if (item && typeof item.filename === 'string' && typeof item.content === 'string') {
+          py.FS.writeFile('/data/' + item.filename, item.content, { encoding: 'utf8' })
+        }
+      }
     }
     self.postMessage({ phase: 'running' })
     py.globals.set('_source', source)

@@ -147,3 +147,38 @@ class Attempt(models.Model):
 
     def __str__(self):
         return f'{self.practice} / {self.student} / #{self.attempt_number}'
+
+
+class ProgrammingDataset(models.Model):
+    class OwnerType(models.TextChoices):
+        PRACTICE = 'practice', '练习题'
+        CHALLENGE = 'challenge', '闯关题'
+
+    owner_type = models.CharField('所属模块', max_length=16, choices=OwnerType.choices)
+    question_id = models.PositiveBigIntegerField('题目编号')
+    filename = models.CharField('文件名', max_length=120)
+    content = models.TextField('文件内容（UTF-8）')
+    size_bytes = models.PositiveIntegerField('字节数')
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='uploaded_programming_datasets',
+    )
+    created_at = models.DateTimeField('创建时间', auto_now_add=True)
+    updated_at = models.DateTimeField('更新时间', auto_now=True)
+
+    class Meta:
+        verbose_name = '编程教学数据集'
+        verbose_name_plural = '编程教学数据集'
+        ordering = ('filename', 'id')
+        constraints = [
+            models.UniqueConstraint(
+                fields=('owner_type', 'question_id', 'filename'),
+                name='unique_dataset_owner_question_filename',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=('owner_type', 'question_id'), name='dataset_owner_question'),
+        ]
+
+    def __str__(self):
+        return f'{self.owner_type}:{self.question_id} / {self.filename}'

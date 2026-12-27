@@ -3,6 +3,8 @@ from rest_framework import serializers
 from courses.models import CourseClass
 from courses.selectors import manageable_courses
 from courses.serializers import catalog_path_data
+from practice.datasets import datasets_map_for_questions
+from practice.models import ProgrammingDataset
 from practice.serializers import RunCodeSerializer, validate_question_payload
 from .services import levels_ready_for_publication
 from .models import (
@@ -175,15 +177,24 @@ class ChallengeQuestionSerializer(serializers.ModelSerializer):
     starter_code = serializers.CharField(
         required=False, allow_blank=True, trim_whitespace=False, default='',
     )
+    datasets = serializers.SerializerMethodField()
 
     class Meta:
         model = ChallengeQuestion
         fields = (
             'id', 'level_id', 'question_type', 'prompt', 'options', 'correct_answer',
             'answer_config', 'test_cases', 'programming_language', 'starter_code',
-            'explanation', 'points', 'order',
+            'datasets', 'explanation', 'points', 'order',
         )
         read_only_fields = ('level_id',)
+
+    def get_datasets(self, obj):
+        if obj.question_type != ChallengeQuestion.Type.PROGRAMMING or not obj.pk:
+            return []
+        datasets_map = self.context.get('datasets_map')
+        if datasets_map is not None:
+            return datasets_map.get(obj.pk, [])
+        return datasets_map_for_questions(ProgrammingDataset.OwnerType.CHALLENGE, [obj.pk]).get(obj.pk, [])
 
     def validate(self, attrs):
         return validate_question_payload(attrs, self.instance)
@@ -191,16 +202,25 @@ class ChallengeQuestionSerializer(serializers.ModelSerializer):
 
 class StudentChallengeQuestionSerializer(serializers.ModelSerializer):
     answer_format = serializers.SerializerMethodField()
+    datasets = serializers.SerializerMethodField()
 
     class Meta:
         model = ChallengeQuestion
         fields = (
             'id', 'question_type', 'prompt', 'options', 'programming_language',
-            'starter_code', 'answer_format', 'points', 'order',
+            'starter_code', 'datasets', 'answer_format', 'points', 'order',
         )
 
     def get_answer_format(self, obj):
         return 'code' if obj.answer_config.get('strict_code', False) else 'text'
+
+    def get_datasets(self, obj):
+        if obj.question_type != ChallengeQuestion.Type.PROGRAMMING or not obj.pk:
+            return []
+        datasets_map = self.context.get('datasets_map')
+        if datasets_map is not None:
+            return datasets_map.get(obj.pk, [])
+        return datasets_map_for_questions(ProgrammingDataset.OwnerType.CHALLENGE, [obj.pk]).get(obj.pk, [])
 
 
 class ChallengeRunCodeSerializer(RunCodeSerializer):

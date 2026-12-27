@@ -15,7 +15,17 @@ from classes.models import Enrollment
 from core.api import error, success
 from core.pagination import paginated_response
 from practice.code_executor import CodeExecutionError, CodeExecutorBusy, SandboxUnavailable, execute_python
+from practice.datasets import (
+    MAX_DATASET_FILES,
+    MAX_DATASET_TOTAL_BYTES,
+    datasets_map_for_questions,
+    delete_dataset,
+    load_question_datasets,
+    save_uploaded_dataset,
+    serialize_dataset,
+)
 from practice.judge_queue import enqueue
+from practice.models import ProgrammingDataset
 from .imports import (
     build_markdown_template_text, build_xlsx_template_bytes,
     create_challenges_from_import, parse_challenge_file, validate_challenge_draft,
@@ -392,7 +402,12 @@ class ChallengeQuestionListView(APIView):
             serializer = StudentChallengeQuestionSerializer
         else:
             serializer = ChallengeQuestionSerializer
-        return success(request, serializer(level.active_questions.order_by('order', 'id'), many=True).data)
+        questions = list(level.active_questions.order_by('order', 'id'))
+        datasets_map = datasets_map_for_questions(
+            ProgrammingDataset.OwnerType.CHALLENGE,
+            [q.pk for q in questions if q.question_type == ChallengeQuestion.Type.PROGRAMMING],
+        )
+        return success(request, serializer(questions, many=True, context={'datasets_map': datasets_map}).data)
 
     @transaction.atomic
     def post(self, request, campaign_id, level_id):
@@ -475,8 +490,9 @@ class ChallengeRunCodeView(APIView):
         serializer = ChallengeRunCodeSerializer(data=request.data)
         if not serializer.is_valid():
             return invalid(request, serializer)
+        datasets = load_question_datasets(ProgrammingDataset.OwnerType.CHALLENGE, question.pk)
         try:
-            output = execute_python(**serializer.validated_data)
+            output = execute_python(**serializer.validated_data, datasets=datasets)
         except SandboxUnavailable as exc:
             return error(request, 'code_sandbox_unavailable', str(exc), status=503)
         except CodeExecutorBusy as exc:
@@ -484,6 +500,75 @@ class ChallengeRunCodeView(APIView):
         except CodeExecutionError as exc:
             output = {'stdout': '', 'stderr': str(exc)}
         return success(request, output)
+
+
+class ChallengeQuestionDatasetListView(APIView):
+    def get(self, request, campaign_id, level_id, question_id):
+        campaign = visible_campaigns(request.user).filter(pk=campaign_id).first()
+        question = ChallengeQuestion.objects.select_related('level').filter(
+            pk=question_id, level_id=level_id, level__campaign_id=campaign.content_id,
+            question_type=ChallengeQuestion.Type.PROGRAMMING, is_active=True,
+        ).first() if campaign else None
+        if not question:
+            return error(request, 'not_found', '编程题不存在', status=404)
+        if role_for(request.user) == 'student':
+            if not level_is_unlocked(campaign=campaign, level=question.level, student=request.user):
+                return error(request, 'level_locked', '请先完成前置关卡', status=409)
+        include_content = request.query_params.get('include_content') in {'1', 'true', 'yes'}
+        rows = list(ProgrammingDataset.objects.filter(
+            owner_type=ProgrammingDataset.OwnerType.CHALLENGE, question_id=question.pk,
+        ).order_by('filename', 'id'))
+        total_bytes = sum(item.size_bytes for item in rows)
+        return success(request, {
+            'items': [serialize_dataset(item, include_content=include_content) for item in rows],
+            'total_bytes': total_bytes,
+            'max_total_bytes': MAX_DATASET_TOTAL_BYTES,
+            'max_files': MAX_DATASET_FILES,
+        })
+
+    def post(self, request, campaign_id, level_id, question_id):
+        if role_for(request.user) not in {'admin', 'teacher'}:
+            return error(request, 'permission_denied', '无权上传数据集', status=403)
+        campaign = manageable_campaigns(request.user).filter(pk=campaign_id, archived_at__isnull=True).first()
+        question = ChallengeQuestion.objects.select_related('level__campaign').filter(
+            pk=question_id, level_id=level_id, level__campaign_id=campaign.content_id,
+            question_type=ChallengeQuestion.Type.PROGRAMMING, is_active=True,
+        ).first() if campaign else None
+        if not question:
+            return error(request, 'not_found', '编程题不存在或无权管理', status=404)
+        if question.level.campaign.status == ChallengeCampaign.Status.CLOSED or question.level.attempts.exists():
+            return error(request, 'question_locked', '闯关已关闭或已有学生作答，不能修改数据集', status=409)
+        uploaded = request.FILES.get('file')
+        try:
+            dataset = save_uploaded_dataset(
+                owner_type=ProgrammingDataset.OwnerType.CHALLENGE,
+                question=question,
+                uploaded_file=uploaded,
+                user=request.user,
+            )
+        except ValueError as exc:
+            return error(request, 'invalid_request', str(exc))
+        return success(request, serialize_dataset(dataset), '数据集已上传', status=201)
+
+
+class ChallengeQuestionDatasetDetailView(APIView):
+    allowed_roles = {'admin', 'teacher'}
+
+    def delete(self, request, campaign_id, level_id, question_id, dataset_id):
+        campaign = manageable_campaigns(request.user).filter(pk=campaign_id, archived_at__isnull=True).first()
+        question = ChallengeQuestion.objects.select_related('level__campaign').filter(
+            pk=question_id, level_id=level_id, level__campaign_id=campaign.content_id,
+            question_type=ChallengeQuestion.Type.PROGRAMMING, is_active=True,
+        ).first() if campaign else None
+        if not question:
+            return error(request, 'not_found', '编程题不存在或无权管理', status=404)
+        if question.level.campaign.status == ChallengeCampaign.Status.CLOSED or question.level.attempts.exists():
+            return error(request, 'question_locked', '闯关已关闭或已有学生作答，不能删除数据集', status=409)
+        if not delete_dataset(
+            owner_type=ProgrammingDataset.OwnerType.CHALLENGE, question=question, dataset_id=dataset_id,
+        ):
+            return error(request, 'not_found', '数据集文件不存在', status=404)
+        return success(request, message='数据集已删除')
 
 
 class ChallengeSubmitView(APIView):

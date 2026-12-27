@@ -6,7 +6,8 @@ from accounts.services import role_for
 from courses.models import CourseClass, KnowledgePoint
 from courses.serializers import catalog_path_data
 from courses.selectors import manageable_courses
-from .models import Attempt, Practice, Question
+from .datasets import datasets_map_for_questions
+from .models import Attempt, Practice, ProgrammingDataset, Question
 
 
 class AttemptSerializer(serializers.ModelSerializer):
@@ -299,15 +300,24 @@ class QuestionSerializer(serializers.ModelSerializer):
     starter_code = serializers.CharField(
         required=False, allow_blank=True, trim_whitespace=False, default='',
     )
+    datasets = serializers.SerializerMethodField()
 
     class Meta:
         model = Question
         fields = (
             'id', 'practice_id', 'question_type', 'prompt', 'options',
             'correct_answer', 'answer_config', 'test_cases', 'programming_language',
-            'starter_code', 'explanation', 'points', 'order',
+            'starter_code', 'datasets', 'explanation', 'points', 'order',
         )
         read_only_fields = ('practice_id',)
+
+    def get_datasets(self, obj):
+        if obj.question_type != Question.Type.PROGRAMMING or not obj.pk:
+            return []
+        datasets_map = self.context.get('datasets_map')
+        if datasets_map is not None:
+            return datasets_map.get(obj.pk, [])
+        return datasets_map_for_questions(ProgrammingDataset.OwnerType.PRACTICE, [obj.pk]).get(obj.pk, [])
 
     def validate(self, attrs):
         return validate_question_payload(attrs, self.instance)
@@ -315,16 +325,25 @@ class QuestionSerializer(serializers.ModelSerializer):
 
 class StudentQuestionSerializer(serializers.ModelSerializer):
     answer_format = serializers.SerializerMethodField()
+    datasets = serializers.SerializerMethodField()
 
     class Meta:
         model = Question
         fields = (
             'id', 'question_type', 'prompt', 'options', 'programming_language',
-            'starter_code', 'answer_format', 'points', 'order',
+            'starter_code', 'datasets', 'answer_format', 'points', 'order',
         )
 
     def get_answer_format(self, obj):
         return 'code' if obj.answer_config.get('strict_code', False) else 'text'
+
+    def get_datasets(self, obj):
+        if obj.question_type != Question.Type.PROGRAMMING or not obj.pk:
+            return []
+        datasets_map = self.context.get('datasets_map')
+        if datasets_map is not None:
+            return datasets_map.get(obj.pk, [])
+        return datasets_map_for_questions(ProgrammingDataset.OwnerType.PRACTICE, [obj.pk]).get(obj.pk, [])
 
 
 class RunCodeSerializer(serializers.Serializer):
@@ -346,9 +365,18 @@ class ProgrammingPreviewSerializer(RunCodeSerializer):
         child=serializers.DictField(), required=False, default=list, max_length=20,
     )
     answer_config = serializers.DictField(required=False, default=dict)
+    owner_type = serializers.ChoiceField(
+        choices=ProgrammingDataset.OwnerType.values, required=False, allow_blank=True,
+    )
+    question_id = serializers.IntegerField(required=False, min_value=1, allow_null=True)
 
     def validate(self, attrs):
-        return validate_question_payload({**attrs, 'question_type': 'programming'})
+        owner_type = attrs.pop('owner_type', '')
+        question_id = attrs.pop('question_id', None)
+        cleaned = validate_question_payload({**attrs, 'question_type': 'programming'})
+        cleaned['owner_type'] = owner_type
+        cleaned['question_id'] = question_id
+        return cleaned
 
 
 class AttemptSubmitSerializer(serializers.Serializer):

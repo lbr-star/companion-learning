@@ -1,6 +1,6 @@
 import { downloadFile, request } from './client'
 import type { CatalogPath, Paginated } from './learning'
-import type { Attempt, OutputRules, ProgrammingTestCase, Question, QuestionPayload, QuestionType } from './practice'
+import type { Attempt, OutputRules, ProgrammingDatasetItem, ProgrammingDatasetList, ProgrammingTestCase, Question, QuestionPayload, QuestionType } from './practice'
 
 export interface ChallengeCampaign {
   id: number
@@ -220,6 +220,23 @@ export const challengeApi = {
     request<ChallengeCodeOutput>(`/challenges/${campaignId}/levels/${levelId}/questions/${questionId}/run/`, {
       method: 'POST', body: JSON.stringify({ source, stdin }), signal: AbortSignal.timeout(35000),
     }),
+  datasets: (campaignId: number, levelId: number, questionId: number, includeContent = false) =>
+    request<ProgrammingDatasetList>(
+      `/challenges/${campaignId}/levels/${levelId}/questions/${questionId}/datasets/${includeContent ? '?include_content=1' : ''}`,
+    ),
+  uploadDataset: (campaignId: number, levelId: number, questionId: number, file: File) => {
+    const body = new FormData()
+    body.append('file', file)
+    return request<ProgrammingDatasetItem>(
+      `/challenges/${campaignId}/levels/${levelId}/questions/${questionId}/datasets/`,
+      { method: 'POST', body },
+    )
+  },
+  deleteDataset: (campaignId: number, levelId: number, questionId: number, datasetId: number) =>
+    request<Record<string, never>>(
+      `/challenges/${campaignId}/levels/${levelId}/questions/${questionId}/datasets/${datasetId}/`,
+      { method: 'DELETE' },
+    ),
   submit: (campaignId: number, levelId: number, answers: Record<string, string | string[]>) =>
     request<ChallengeAttempt>(`/challenges/${campaignId}/levels/${levelId}/submit/`, {
       method: 'POST', body: JSON.stringify({ answers }), signal: AbortSignal.timeout(60000),
