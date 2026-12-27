@@ -12,6 +12,11 @@ import { learningApi, type Course } from '../api/learning'
 import { practiceApi, type Attempt, type Practice, type PracticeCodeOutput, type PracticeDashboardRow, type PracticePayload, type ProgrammingTestCase, type Question, type QuestionPayload, type QuestionType } from '../api/practice'
 import { useAuthStore } from '../stores/auth'
 
+import { usePythonPreview } from '../python/preview'
+import { useJudge } from '../api/judge'
+
+const { serverTrial, trialStatus, stopPreview, preview: runPreview } = usePythonPreview()
+const { queueStatus, pending, submit: submitQueued } = useJudge<Attempt>()
 const auth = useAuthStore()
 const practices = ref<Practice[]>([])
 const courses = ref<Course[]>([])
@@ -256,14 +261,18 @@ async function runCode(questionId: number) {
   delete outputs[questionId]
   errorMessage.value = ''
   try {
-    outputs[questionId] = await practiceApi.runCode(
-      practiceId, questionId, source, codeInputs.value[questionId] ?? '',
-    )
+    const stdin = codeInputs.value[questionId] ?? ''
+    outputs[questionId] = await runPreview(source, stdin, () =>
+      practiceApi.runCode(practiceId, questionId, source, stdin))
   } catch (error) {
     if (selected.value?.id === practiceId && outputs === codeOutputs.value) errorMessage.value = errorText(error)
   } finally { runningQuestion.value = null }
 }
+function hasPendingGrade(id: number) {
+  return Boolean(pending('/practices/' + id + '/submit/'))
+}
 async function startPractice(item: Practice) {
+  questions.value = []
   selected.value = item; result.value = item.my_latest_attempt; tutoring.value = null; tutoringError.value = ''; followUps.value = []; followUpQuestion.value = ''; followUpError.value = ''; initAnswers()
   try {
     const [questionItems, attemptItems] = await Promise.all([
@@ -272,6 +281,11 @@ async function startPractice(item: Practice) {
     questions.value = questionItems
     attempts.value = attemptItems
     initAnswers()
+    if (hasPendingGrade(item.id)) {
+      result.value = null
+      await submitPractice()
+      return
+    }
     if (result.value && wrongDetails.value.length) void loadTutoring(result.value)
   }
   catch (error) { errorMessage.value = errorText(error) }
@@ -318,10 +332,22 @@ function retryPractice() {
   initAnswers()
 }
 async function submitPractice() {
-  if (!selected.value || saving.value || runningQuestion.value !== null) return
-  if (unansweredCount.value && !window.confirm(`还有 ${unansweredCount.value} 道题未作答，确认提交吗？`)) return
+  if (!selected.value || saving.value || runningQuestion.value !== null || !questions.value.length) return
+  const practiceId = selected.value.id
+  const path = '/practices/' + practiceId + '/submit/'
+  if (!pending(path) && unansweredCount.value && !window.confirm(`还有 ${unansweredCount.value} 道题未作答，确认提交吗？`)) return
   saving.value = true
-  try { const practiceId = selected.value.id; result.value = await practiceApi.submit(practiceId, { ...answers }); attempts.value = [result.value, ...attempts.value.filter((item) => item.id !== result.value?.id)]; message.value = result.value.passed ? '练习已通过！' : '本次练习未通过，正在生成 AI 错题辅导'; if (wrongDetails.value.length) void loadTutoring(result.value); await load(); selected.value = practices.value.find((item) => item.id === practiceId) ?? selected.value }
+  errorMessage.value = ''
+  try {
+    result.value = questions.value.some(q => q.question_type === 'programming') || pending(path)
+      ? await submitQueued(path, answers)
+      : await practiceApi.submit(practiceId, { ...answers })
+    attempts.value = [result.value, ...attempts.value.filter(item => item.id !== result.value?.id)]
+    message.value = result.value.passed ? '练习已通过！' : '本次练习未通过，正在生成 AI 错题辅导'
+    if (wrongDetails.value.length) void loadTutoring(result.value)
+    await load()
+    selected.value = practices.value.find(item => item.id === practiceId) ?? selected.value
+  }
   catch (error) { errorMessage.value = errorText(error) }
   finally { saving.value = false }
 }
@@ -376,10 +402,10 @@ onMounted(load)
       <section v-if="isManager && showStats && selected" class="card panel"><div class="section-heading"><div><h2>{{ selected.title }} · 全班练习情况</h2><p class="muted">全班 {{ dashboardRows.length }} 人，{{ selected.participant_count }} 人已参与，共 {{ selected.attempt_count }} 次作答</p></div><div class="actions"><button class="button primary" :disabled="exporting" @click="exportClass(selected)">{{ exporting ? '导出中…' : '导出全班数据' }}</button><button class="button ghost" @click="showStats = false; selected = null">返回列表</button></div></div><h3>学生完成概览</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>学生</th><th>尝试次数</th><th>最佳成绩</th><th>状态</th></tr></thead><tbody><tr v-for="row in dashboardRows" :key="row.student_id"><td>{{ row.student_name }}<br /><small>{{ row.student_number }}</small></td><td>{{ row.attempt_count }}</td><td>{{ row.best_percentage ? `${row.best_percentage}%` : '—' }}</td><td><span class="status" :class="{ off: !row.passed }">{{ row.status }}</span></td></tr></tbody></table></div><h3 class="history-title">历次作答明细</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>学生</th><th>次数</th><th>得分</th><th>百分比</th><th>结果</th><th>时间</th></tr></thead><tbody><tr v-for="attempt in attempts" :key="attempt.id"><td>{{ attempt.student_name }}<br /><small>{{ attempt.student_number }}</small></td><td>第 {{ attempt.attempt_number }} 次</td><td>{{ attempt.score }} / {{ attempt.total_score }}</td><td>{{ attempt.percentage }}%</td><td><span class="status" :class="{ off: !attempt.passed }">{{ attempt.passed ? '通过' : '未通过' }}</span></td><td>{{ dateText(attempt.submitted_at) }}</td></tr><tr v-if="!attempts.length"><td colspan="6" class="muted">暂无作答记录。</td></tr></tbody></table></div></section>
 
       <section v-if="!isManager && selected" class="card panel answer-panel">
-        <div class="section-heading"><div><h2>{{ selected.title }}</h2><p class="muted">{{ selected.catalog_path?.display_name || selected.knowledge_point_title }}</p><p class="muted">及格 {{ selected.pass_score }}% · 作答次数不限 · 截止 {{ dateText(selected.due_at) }}</p></div><button class="button ghost" @click="selected = null; result = null; tutoring = null">返回列表</button></div>
+        <div class="section-heading"><div><h2>{{ selected.title }}</h2><p class="muted">{{ selected.catalog_path?.display_name || selected.knowledge_point_title }}</p><p class="muted">及格 {{ selected.pass_score }}% · 作答次数不限 · 截止 {{ dateText(selected.due_at) }}</p></div><button class="button ghost" :disabled="saving || runningQuestion !== null" @click="selected = null; result = null; tutoring = null">返回列表</button></div>
         <p>{{ selected.instructions }}</p>
         <form v-if="!result" @submit.prevent="submitPractice">
-          <article v-for="(question, index) in questions" :key="question.id" class="answer-question">
+          <article v-for="(question, index) in questions" :key="question.id" class="answer-question" :inert="saving">
             <h3>{{ index + 1 }}. {{ question.prompt }} <small>（{{ questionTypeText(question.question_type) }} · {{ question.points }} 分）</small></h3>
             <template v-if="question.question_type === 'multiple_choice'"><label v-for="option in question.options" :key="option" class="option"><input v-model="answers[String(question.id)]" type="checkbox" :value="option" />{{ option }}</label></template>
             <template v-else-if="['single_choice', 'true_false'].includes(question.question_type)"><label v-for="option in question.options" :key="option" class="option"><input v-model="answers[String(question.id)]" type="radio" :name="`question-${question.id}`" :value="option" />{{ option }}</label></template>
@@ -389,7 +415,12 @@ onMounted(load)
             <textarea v-else-if="question.question_type === 'short_answer'" v-model="answers[String(question.id)]" class="text-answer" rows="4" placeholder="填写简答内容" spellcheck="false" />
             <div v-else class="code-workspace">
               <div class="code-toolbar">
-                <span class="code-note">Python 3 · 支持语法高亮、Tab 缩进与 Ctrl+Enter 试运行</span>
+                <label class="code-note">试运行环境
+                  <select v-model="serverTrial" :disabled="saving || runningQuestion !== null" @change="codeOutputs = {}">
+                    <option :value="false">浏览器 · Python / NumPy / Pandas</option>
+                    <option :value="true">服务器 · 分词 / NLTK / PyTorch</option>
+                  </select>
+                </label>
                 <button v-if="question.starter_code" type="button" class="button ghost compact" :disabled="saving || runningQuestion === question.id" @click="resetStarterCode(question)">恢复初始模板</button>
               </div>
               <PythonCodeEditor :model-value="stringAnswer(question.id)" min-height="240px" :error-line="codeOutputs[question.id]?.error_line" :error-text="codeOutputs[question.id]?.stderr" :disabled="saving || runningQuestion === question.id" placeholder="# 在此编写 Python 代码，按 Ctrl+Enter 可快速试运行&#10;text = input().strip()&#10;print(text)" :aria-label="`第 ${index + 1} 题 Python 代码`" @update:model-value="setStringAnswer(question.id, $event)" @run="runCode(question.id)" />
@@ -397,7 +428,8 @@ onMounted(load)
               <textarea :id="`practice-input-${question.id}`" v-model="codeInputs[question.id]" @input="delete codeOutputs[question.id]" class="text-answer code-input" rows="2" maxlength="10000" :disabled="saving || runningQuestion === question.id" placeholder="模拟标准输入（input() 读取的内容），留空表示无输入" spellcheck="false" />
               <div class="actions">
                 <button type="button" class="button ghost" :disabled="saving || runningQuestion !== null || !selected.can_attempt || !stringAnswer(question.id).trim()" @click="runCode(question.id)">{{ runningQuestion === question.id ? '运行中…' : '运行代码 (Ctrl+Enter)' }}</button>
-                <small>试运行不计入成绩；提交后自动运行并判分</small>
+                <button v-if="runningQuestion === question.id && !serverTrial" type="button" class="button ghost compact" @click="stopPreview">停止</button>
+                <small role="status">{{ runningQuestion === question.id ? trialStatus : '试运行不计分，正式提交以服务器结果为准。' }}</small>
               </div>
               <div v-if="codeOutputs[question.id]" class="code-output" aria-live="polite">
                 <strong>运行输出</strong>
@@ -406,7 +438,7 @@ onMounted(load)
             </div>
           </article>
           <p v-if="unansweredCount" class="answer-warning">还有 {{ unansweredCount }} 道题未作答，提交前请检查。</p>
-          <button class="button primary" :disabled="saving || runningQuestion !== null || !selected.can_attempt">{{ saving ? '判分中…' : '提交并判分' }}</button>
+          <button class="button primary" aria-live="polite" :disabled="saving || runningQuestion !== null || !selected.can_attempt || !questions.length">{{ queueStatus || (saving ? '判分中…' : '提交并判分') }}</button>
         </form>
         <section v-else class="result-panel">
           <div class="score-summary" :class="{ failed: !result.passed }"><strong>{{ result.percentage }}%</strong><span>{{ result.passed ? '练习通过' : '本次未通过' }} · {{ result.score }}/{{ result.total_score }} 分</span></div>
@@ -435,7 +467,7 @@ onMounted(load)
         </section>
       </section>
 
-      <section v-if="!selected" class="card panel table-wrap"><p v-if="loading" class="muted">正在加载练习…</p><table v-else class="data-table"><thead><tr><th>练习</th><th>课程 / 班级</th><th>规则</th><th>{{ isManager ? '参与情况' : '我的结果' }}</th><th>操作</th></tr></thead><tbody><tr v-for="item in practices" :key="item.id"><td><strong>{{ item.title }}</strong><br /><small :class="{ 'missing-link': !item.catalog_path }">{{ item.question_count }} 题 · {{ item.catalog_path?.display_name || '待补充三级知识点' }}</small></td><td>{{ item.course_name }}<br /><small>{{ item.learning_class_name }}</small></td><td>及格 {{ item.pass_score }}%<br /><small>不限次数 · {{ dateText(item.due_at) }}</small></td><td><template v-if="isManager"><span class="status" :class="{ off: item.status !== 'published' }">{{ item.status === 'draft' ? '草稿' : item.status === 'published' ? '已发布' : '已关闭' }}</span><br /><small>{{ item.participant_count }} 人 / {{ item.attempt_count }} 次</small></template><template v-else><span class="status" :class="{ off: !item.my_latest_attempt?.passed }">{{ item.my_latest_attempt ? (item.my_latest_attempt.passed ? `已通过 ${item.my_latest_attempt.percentage}%` : `未通过 ${item.my_latest_attempt.percentage}%`) : '未作答' }}</span><br /><small>已尝试 {{ item.my_attempt_count }} 次 · 不限次数</small></template></td><td><div class="actions"><template v-if="isManager"><button class="button ghost compact" @click="manageQuestions(item)">题目</button><button class="button ghost compact" @click="showAttemptStats(item)">统计</button><button class="button ghost compact" :disabled="exporting" @click="exportClass(item)">导出</button><button class="button ghost compact" @click="editPractice(item)">编辑</button><button v-if="item.status !== 'closed'" class="button danger compact" @click="closePractice(item)">关闭</button></template><button v-else class="button primary compact" :disabled="!item.can_attempt && !item.my_latest_attempt" @click="startPractice(item)">{{ item.my_latest_attempt ? '查看结果与辅导' : item.can_attempt ? '开始练习' : '不可作答' }}</button></div></td></tr><tr v-if="!practices.length"><td colspan="5" class="muted">暂无可访问的练习。</td></tr></tbody></table></section>
+      <section v-if="!selected" class="card panel table-wrap"><p v-if="loading" class="muted">正在加载练习…</p><table v-else class="data-table"><thead><tr><th>练习</th><th>课程 / 班级</th><th>规则</th><th>{{ isManager ? '参与情况' : '我的结果' }}</th><th>操作</th></tr></thead><tbody><tr v-for="item in practices" :key="item.id"><td><strong>{{ item.title }}</strong><br /><small :class="{ 'missing-link': !item.catalog_path }">{{ item.question_count }} 题 · {{ item.catalog_path?.display_name || '待补充三级知识点' }}</small></td><td>{{ item.course_name }}<br /><small>{{ item.learning_class_name }}</small></td><td>及格 {{ item.pass_score }}%<br /><small>不限次数 · {{ dateText(item.due_at) }}</small></td><td><template v-if="isManager"><span class="status" :class="{ off: item.status !== 'published' }">{{ item.status === 'draft' ? '草稿' : item.status === 'published' ? '已发布' : '已关闭' }}</span><br /><small>{{ item.participant_count }} 人 / {{ item.attempt_count }} 次</small></template><template v-else><span class="status" :class="{ off: !item.my_latest_attempt?.passed }">{{ item.my_latest_attempt ? (item.my_latest_attempt.passed ? `已通过 ${item.my_latest_attempt.percentage}%` : `未通过 ${item.my_latest_attempt.percentage}%`) : '未作答' }}</span><br /><small>已尝试 {{ item.my_attempt_count }} 次 · 不限次数</small></template></td><td><div class="actions"><template v-if="isManager"><button class="button ghost compact" @click="manageQuestions(item)">题目</button><button class="button ghost compact" @click="showAttemptStats(item)">统计</button><button class="button ghost compact" :disabled="exporting" @click="exportClass(item)">导出</button><button class="button ghost compact" @click="editPractice(item)">编辑</button><button v-if="item.status !== 'closed'" class="button danger compact" @click="closePractice(item)">关闭</button></template><button v-else class="button primary compact" :disabled="!item.can_attempt && !item.my_latest_attempt && !hasPendingGrade(item.id)" @click="startPractice(item)">{{ hasPendingGrade(item.id) ? '查看判分进度' : item.my_latest_attempt ? '查看结果与辅导' : item.can_attempt ? '开始练习' : '不可作答' }}</button></div></td></tr><tr v-if="!practices.length"><td colspan="5" class="muted">暂无可访问的练习。</td></tr></tbody></table></section>
     </div>
   </AppShell>
 </template>

@@ -12,6 +12,11 @@ import { learningApi, type Course, type Paginated } from '../api/learning'
 import type { ProgrammingTestCase, Question, QuestionPayload, QuestionType } from '../api/practice'
 import { useAuthStore } from '../stores/auth'
 
+import { usePythonPreview } from '../python/preview'
+import { useJudge } from '../api/judge'
+
+const { serverTrial, trialStatus, stopPreview, preview: runPreview } = usePythonPreview()
+const { queueStatus, pending, submit: submitQueued } = useJudge<ChallengeAttempt>()
 const auth = useAuthStore()
 const isManager = computed(() => auth.user?.role === 'admin' || auth.user?.role === 'teacher')
 const campaigns = ref<ChallengeCampaign[]>([])
@@ -368,6 +373,9 @@ function resetStarterCode(question: Question) {
   if (stringAnswer(question.id) !== question.starter_code && !window.confirm('确定恢复为老师提供的初始代码模板吗？当前代码将被覆盖。')) return
   setStringAnswer(question.id, question.starter_code)
 }
+function hasPendingGrade(id: number, levelId: number) {
+  return Boolean(pending('/challenges/' + id + '/levels/' + levelId + '/submit/'))
+}
 async function playLevel(level: ChallengeLevel) {
   if (!selected.value || !level.unlocked) return
   selectedLevel.value = level; result.value = null; mode.value = 'play'; clearFeedback()
@@ -384,6 +392,7 @@ async function playLevel(level: ChallengeLevel) {
           ? (item.starter_code ?? '')
           : ''
     })
+    if (hasPendingGrade(selected.value.id, level.id)) await submitChallenge()
   } catch (error) { errorMessage.value = errorText(error) }
 }
 async function runCode(questionId: number) {
@@ -395,9 +404,10 @@ async function runCode(questionId: number) {
   delete outputs[questionId]
   clearFeedback()
   try {
-    outputs[questionId] = await challengeApi.runCode(
-      selected.value.id, selectedLevel.value.id, questionId, source, codeInputs.value[questionId] ?? '',
-    )
+    const campaignId = selected.value.id, levelId = selectedLevel.value.id
+    const stdin = codeInputs.value[questionId] ?? ''
+    outputs[questionId] = await runPreview(source, stdin, () =>
+      challengeApi.runCode(campaignId, levelId, questionId, source, stdin))
   } catch (error) {
     if (mode.value === 'play' && outputs === codeOutputs.value) errorMessage.value = errorText(error)
   } finally { runningQuestion.value = null }
@@ -406,7 +416,11 @@ async function submitChallenge() {
   if (!selected.value || !selectedLevel.value || saving.value || runningQuestion.value !== null) return
   saving.value = true; clearFeedback()
   try {
-    result.value = await challengeApi.submit(selected.value.id, selectedLevel.value.id, { ...answers })
+    const path = '/challenges/' + selected.value.id + '/levels/' + selectedLevel.value.id + '/submit/'
+    result.value = questions.value.some(q => q.question_type === 'programming') || pending(path)
+      ? await submitQueued(path, answers)
+      : await challengeApi.submit(selected.value.id, selectedLevel.value.id, { ...answers })
+    Object.assign(answers, result.value.answers)
     codeOutputs.value = {}
     message.value = result.value.passed ? `本次通关 ${result.value.stars} 星，可继续挑战；累计奖励按各关最佳成绩统计` : '本次未通关，可查看解析后再次挑战'
     levels.value = await challengeApi.levels(selected.value.id); await load()
@@ -623,17 +637,22 @@ onMounted(load)
       </template>
     </section>
 
-    <section v-if="!isManager && mode === 'levels' && selected" class="challenge-map"><div class="section-heading"><div><h2>{{ selected.title }}</h2><p class="muted">{{ selected.catalog_path?.display_name || '待补充三级知识点' }}</p><p class="muted">{{ selected.story }}</p></div><button class="button ghost" @click="mode = 'list'; selected = null">返回主题</button></div><div class="reward-strip"><span>已通关 <strong>{{ selected.my_completed_levels }}/{{ selected.level_count }}</strong></span><span>星星 <strong>★ {{ selected.my_stars || 0 }}</strong></span><span>积分 <strong>{{ selected.my_points || 0 }}</strong></span></div><article v-for="level in levels" :key="level.id" class="level-card card" :class="{ locked: !level.unlocked && !level.passed, cleared: level.passed }"><span class="level-no">{{ level.order }}</span><div><small>第 {{ level.order }} 关</small><h3>{{ level.title }}</h3><p>{{ level.story }}</p><span v-if="level.passed" class="stars">{{ '★'.repeat(level.best_stars) }}{{ '☆'.repeat(3-level.best_stars) }}</span><small v-else>{{ level.question_count }} 题 · 通关线 {{ level.pass_score }}% · 不限次数</small></div><button class="button primary" :disabled="!level.unlocked" @click="playLevel(level)">{{ !level.unlocked ? '未解锁' : level.passed ? '再次挑战' : '开始挑战' }}</button></article></section>
+    <section v-if="!isManager && mode === 'levels' && selected" class="challenge-map"><div class="section-heading"><div><h2>{{ selected.title }}</h2><p class="muted">{{ selected.catalog_path?.display_name || '待补充三级知识点' }}</p><p class="muted">{{ selected.story }}</p></div><button class="button ghost" @click="mode = 'list'; selected = null">返回主题</button></div><div class="reward-strip"><span>已通关 <strong>{{ selected.my_completed_levels }}/{{ selected.level_count }}</strong></span><span>星星 <strong>★ {{ selected.my_stars || 0 }}</strong></span><span>积分 <strong>{{ selected.my_points || 0 }}</strong></span></div><article v-for="level in levels" :key="level.id" class="level-card card" :class="{ locked: !level.unlocked && !level.passed, cleared: level.passed }"><span class="level-no">{{ level.order }}</span><div><small>第 {{ level.order }} 关</small><h3>{{ level.title }}</h3><p>{{ level.story }}</p><span v-if="level.passed" class="stars">{{ '★'.repeat(level.best_stars) }}{{ '☆'.repeat(3-level.best_stars) }}</span><small v-else>{{ level.question_count }} 题 · 通关线 {{ level.pass_score }}% · 不限次数</small></div><button class="button primary" :disabled="!level.unlocked" @click="playLevel(level)">{{ !level.unlocked ? '未解锁' : hasPendingGrade(selected.id, level.id) ? '查看判分进度' : level.passed ? '再次挑战' : '开始挑战' }}</button></article></section>
 
     <section v-if="!isManager && mode === 'play' && selected && selectedLevel" class="card panel answer-panel">
-      <div class="section-heading"><div><p class="eyebrow">LEVEL {{ selectedLevel.order }}</p><h2>{{ selectedLevel.title }}</h2></div><button class="button ghost" @click="mode = 'levels'">返回地图</button></div>
-      <article v-for="(question,index) in questions" :key="question.id" class="answer-question">
+      <div class="section-heading"><div><p class="eyebrow">LEVEL {{ selectedLevel.order }}</p><h2>{{ selectedLevel.title }}</h2></div><button class="button ghost" :disabled="saving || runningQuestion !== null" @click="mode = 'levels'">返回地图</button></div>
+      <article v-for="(question,index) in questions" :key="question.id" class="answer-question" :inert="saving">
         <h3>{{ index + 1 }}. {{ question.prompt }} <small>{{ question.points }} 分</small></h3>
         <template v-if="['single_choice','true_false'].includes(question.question_type)"><label v-for="option in question.options" :key="`radio-${option}`" class="option"><input v-model="answers[String(question.id)]" type="radio" :name="`challenge-${question.id}`" :value="option" :disabled="!!result" />{{ option }}</label></template>
         <template v-else-if="question.question_type === 'multiple_choice'"><label v-for="option in question.options" :key="`check-${option}`" class="option"><input v-model="answers[String(question.id)]" type="checkbox" :value="option" :disabled="!!result" />{{ option }}</label></template>
         <div v-else-if="question.question_type === 'programming'" class="code-workspace">
-          <div class="code-toolbar">
-            <span class="code-note">Python 3 · 支持语法高亮、Tab 缩进与 Ctrl+Enter 试运行</span>
+          <div v-if="!result" class="code-toolbar">
+            <label class="code-note">试运行环境
+                <select v-model="serverTrial" :disabled="saving || runningQuestion !== null" @change="codeOutputs = {}">
+                  <option :value="false">浏览器 · Python / NumPy / Pandas</option>
+                  <option :value="true">服务器 · 分词 / NLTK / PyTorch</option>
+                </select>
+              </label>
             <button v-if="!result && question.starter_code" type="button" class="button ghost compact" :disabled="saving || runningQuestion === question.id" @click="resetStarterCode(question)">恢复初始模板</button>
           </div>
           <PythonCodeEditor :model-value="stringAnswer(question.id)" min-height="240px" :error-line="diagnostic(question.id)?.error_line" :error-text="diagnostic(question.id)?.stderr" :disabled="!!result || saving || runningQuestion === question.id" placeholder="# 在此编写 Python 代码，按 Ctrl+Enter 可快速试运行&#10;text = input().strip()&#10;print(text)" :aria-label="`第 ${index + 1} 题 Python 代码`" @update:model-value="setStringAnswer(question.id, $event)" @run="runCode(question.id)" />
@@ -642,7 +661,8 @@ onMounted(load)
             <textarea :id="`challenge-input-${question.id}`" v-model="codeInputs[question.id]" @input="delete codeOutputs[question.id]" class="text-answer code-input" rows="2" maxlength="10000" :disabled="saving || runningQuestion === question.id" placeholder="模拟标准输入（input() 读取的内容），留空表示无输入" spellcheck="false" />
             <div class="actions">
               <button type="button" class="button ghost" :disabled="saving || runningQuestion !== null || !stringAnswer(question.id).trim()" @click="runCode(question.id)">{{ runningQuestion === question.id ? '运行中…' : '运行代码 (Ctrl+Enter)' }}</button>
-              <small>试运行不计入成绩；提交后自动运行并判分</small>
+              <button v-if="runningQuestion === question.id && !serverTrial" type="button" class="button ghost compact" @click="stopPreview">停止</button>
+              <small role="status">{{ runningQuestion === question.id ? trialStatus : '试运行不计分，正式提交以服务器结果为准。' }}</small>
             </div>
             <div v-if="codeOutputs[question.id]" class="code-output" aria-live="polite">
               <strong>运行输出</strong>
@@ -653,7 +673,7 @@ onMounted(load)
         <PythonCodeEditor v-else-if="question.answer_format === 'code'" :model-value="stringAnswer(question.id)" min-height="180px" :disabled="!!result" placeholder="请按标准代码格式填写，空格、缩进和换行均参与判分" :aria-label="`第 ${index + 1} 题代码作答`" @update:model-value="setStringAnswer(question.id, $event)" />
         <textarea v-else v-model="answers[String(question.id)]" class="text-answer" :disabled="!!result" placeholder="请输入答案" spellcheck="false" />
       </article>
-      <button v-if="!result" class="button primary" :disabled="saving || runningQuestion !== null || !questions.length" @click="submitChallenge">{{ saving ? '判分中…' : '提交挑战' }}</button>
+      <button v-if="!result" class="button primary" aria-live="polite" :disabled="saving || runningQuestion !== null || !questions.length" @click="submitChallenge">{{ queueStatus || (saving ? '判分中…' : '提交挑战') }}</button>
       <div v-else class="result-card" :class="{ failed: !result.passed }">
         <strong>{{ result.percentage }}%</strong>
         <h3>{{ result.passed ? `通关成功 · ${'★'.repeat(result.stars)}` : '尚未通关' }}</h3>

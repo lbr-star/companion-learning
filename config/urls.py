@@ -71,6 +71,7 @@ from prestudy.views import (
     PreviewTaskDetailView,
     PreviewTaskListView,
 )
+from practice.judge_queue import JudgeStatusView
 from practice.views import (
     PracticeAttemptListView,
     PracticeDashboardView,
@@ -201,6 +202,7 @@ urlpatterns = [
     path('api/v1/prestudy/tasks/<int:task_id>/progress/', PreviewProgressView.as_view(), name='api-prestudy-progress'),
     path('api/v1/prestudy/tasks/<int:task_id>/records/', PreviewRecordListView.as_view(), name='api-prestudy-records'),
     path('api/v1/prestudy/tasks/<int:task_id>/export/', PreviewExportView.as_view(), name='api-prestudy-export'),
+    path('api/v1/programming/jobs/<uuid:token>/', JudgeStatusView.as_view(), name='api-judge-job'),
     path('api/v1/practices/', PracticeListView.as_view(), name='api-practices'),
     path('api/v1/programming/preview/', ProgrammingPreviewView.as_view(), name='api-programming-preview'),
     path('api/v1/practices/<int:task_id>/preview-warnings/', ProgrammingWarningsView.as_view(),

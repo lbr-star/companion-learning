@@ -5,6 +5,7 @@ from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -15,7 +16,8 @@ from classes.models import Enrollment, LearningClass
 from courses.models import (
     Course, CourseClass, CourseSection, CourseTask, KnowledgePoint,
 )
-from .models import Attempt, Practice
+from .judge_queue import drain
+from .models import Attempt, JudgeJob, Practice, Question
 from .code_executor import (
     CodeExecutionError, CodeExecutorBusy, SandboxUnavailable,
     _CONTAINER_RUNNER, _execute_python_cases_unlocked, execute_python_cases,
@@ -351,6 +353,59 @@ class PracticeLifecycleApiTests(TestCase):
             f'/api/v1/practices/{practice_id}/', {'status': 'published'},
         )
         self.assertEqual(response.status_code, 200, response.content)
+
+    def queued_practice(self):
+        pk = self.create_practice()
+        q = Question.objects.create(practice_id=pk, question_type='programming', prompt='输出 3',
+                                    programming_language='python', test_cases=[{'expected_output': '3'}])
+        self.publish_practice(pk)
+        self.client.force_login(self.student)
+        return q, {'answers': {str(q.pk): 'print(3)'}, 'judge_token': str(uuid4())}
+
+    @patch('practice.services.execute_python_cases')
+    def test_queue_admission_recovery_and_deadline(self, run):
+        q, data = self.queued_practice()
+        base = f'/api/v1/practices/{q.practice_id}/'
+        path = base + 'submit/'
+        status = '/api/v1/programming/jobs/' + data['judge_token'] + '/'
+        with patch('practice.code_executor.Path.read_text', return_value='MemAvailable: 190000 kB'):
+            self.assertEqual(self.post_json(path, data).status_code, 429)
+            self.assertFalse(JudgeJob.objects.exists())
+        self.assertEqual(self.post_json(path, data).status_code, 202)
+        self.assertEqual(self.post_json(path, data).json()['data']['position'], 1)
+        self.assertEqual(self.post_json(path, dict(data, judge_token=str(uuid4()))).status_code, 409)
+        self.assertEqual(self.post_json(base + f'questions/{q.pk}/run/', {'source': 'print(4)'}).status_code, 429)
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(status).status_code, 404)
+        Enrollment.objects.create(learning_class=self.learning_class, student=self.outsider)
+        with self.settings(JUDGE_QUEUE_CAPACITY=1):
+            self.assertEqual(self.post_json(path, dict(data, judge_token=str(uuid4()))).status_code, 429)
+        self.assertFalse(Attempt.objects.exists())
+        self.client.force_login(self.student)
+        JudgeJob.objects.update(state='running', created_at=timezone.now() - timedelta(minutes=2))
+        Practice.objects.filter(pk=q.practice_id).update(due_at=timezone.now() - timedelta(minutes=1))
+        run.return_value = [{'stdout': '3', 'stderr': ''}]
+        drain()
+        drain()
+        self.assertTrue(self.client.get(status).json()['data']['attempt']['passed'])
+        self.assertEqual(JudgeJob.objects.get().answers, {})
+        self.assertEqual(Attempt.objects.count(), 1)
+        run.assert_called_once()
+
+    @patch('practice.services.execute_python_cases', side_effect=SandboxUnavailable('服务不可用'))
+    def test_fifo_failure_and_removed_enrollment_do_not_consume_attempts(self, run):
+        q, data = self.queued_practice()
+        path = f'/api/v1/practices/{q.practice_id}/submit/'
+        self.assertEqual(self.post_json(path, data).status_code, 202)
+        self.client.force_login(self.outsider)
+        enrollment = Enrollment.objects.create(learning_class=self.learning_class, student=self.outsider)
+        other = dict(data, judge_token=str(uuid4()))
+        self.assertEqual(self.post_json(path, other).json()['data']['position'], 2)
+        enrollment.delete()
+        drain()
+        self.assertEqual(JudgeJob.objects.filter(state='failed', answers={}).count(), 2)
+        self.assertFalse(Attempt.objects.exists())
+        run.assert_called_once()
 
     def add_questions(self, practice_id):
         choice = self.post_json(f'/api/v1/practices/{practice_id}/questions/', {

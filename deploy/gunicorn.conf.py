@@ -15,3 +15,9 @@ preload_app = True
 accesslog = '-'
 errorlog = '-'
 capture_output = True
+
+
+def post_worker_init(worker):
+    # Resume work interrupted by a restart, even if the student's browser closed.
+    from practice.judge_queue import wake_worker
+    wake_worker()

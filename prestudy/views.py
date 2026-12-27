@@ -3,11 +3,7 @@ from io import BytesIO
 from urllib.parse import quote
 
 from django.db import transaction
-from django.db.models import (
-    Case, Count, ExpressionWrapper, F, FloatField, IntegerField, OuterRef,
-    Prefetch, Q, Subquery, Sum, Value, When,
-)
-from django.db.models.functions import Cast, Coalesce
+from django.db.models import Count, OuterRef, Prefetch, Q, Subquery, Sum
 from django.http import HttpResponse
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
@@ -32,40 +28,7 @@ from .services import save_preview_progress, save_task_publications
 
 
 def preview_task_queryset(user):
-    student_count_query = Enrollment.objects.filter(
-        learning_class_id=OuterRef('learning_class_id'),
-        status=Enrollment.Status.ACTIVE,
-    ).values('learning_class_id').annotate(total=Count('id')).values('total')[:1]
-    progress_sum_query = PreviewRecord.objects.filter(
-        task_id=OuterRef('pk'),
-    ).values('task_id').annotate(total=Sum('progress')).values('total')[:1]
-    queryset = visible_preview_tasks(user).annotate(
-        student_count=Coalesce(
-            Subquery(student_count_query, output_field=IntegerField()), Value(0),
-        ),
-        progress_sum=Coalesce(
-            Subquery(progress_sum_query, output_field=IntegerField()), Value(0),
-        ),
-        started_count=Count('records', distinct=True),
-        completed_count=Count(
-            'records', filter=Q(records__status=PreviewRecord.Status.COMPLETED), distinct=True,
-        ),
-        question_count=Count(
-            'records', filter=~Q(records__question=''), distinct=True,
-        ),
-    ).annotate(
-        average_progress=Case(
-            When(
-                student_count__gt=0,
-                then=ExpressionWrapper(
-                    Cast(F('progress_sum'), FloatField())
-                    / Cast(F('student_count'), FloatField()),
-                    output_field=FloatField(),
-                ),
-            ),
-            default=Value(0.0), output_field=FloatField(),
-        ),
-    ).order_by('-created_at', '-id')
+    queryset = visible_preview_tasks(user).order_by('-created_at', '-id')
     if role_for(user) == 'student':
         queryset = queryset.prefetch_related(Prefetch(
             'records',
@@ -129,10 +92,9 @@ def preview_roster(task):
 def attach_publications(items, user):
     groups = {row['publication_group'] for row in items if row['publication_group']}
     publications = defaultdict(list)
-    fields = ('id', 'learning_class_id', 'status', 'student_count', 'completed_count',
-              'started_count', 'average_progress', 'question_count')
+    fields = ('id', 'learning_class_id', 'status')
     if groups:
-        rows = preview_task_queryset(user).filter(publication_group__in=groups).order_by('id')
+        rows = visible_preview_tasks(user).filter(publication_group__in=groups).order_by('id')
         for row in rows.values(*fields, 'course_id', 'publication_group', 'learning_class__name'):
             key = (row.pop('course_id'), str(row.pop('publication_group')))
             row['learning_class_name'] = row.pop('learning_class__name')
@@ -142,6 +104,35 @@ def attach_publications(items, user):
         item['publications'] = publications[(item['course_id'], group)] if group else [
             {field: item[field] for field in (*fields, 'learning_class_name')}
         ]
+
+
+def attach_statistics(items):
+    # Aggregate once per page, including all selected publication groups. The
+    # paginator and the grouped subquery no longer join the whole record table.
+    rows = [*items, *(p for item in items for p in item.get('publications', ()))]
+    if not rows:
+        return
+    sizes = dict(Enrollment.objects.filter(
+        learning_class_id__in={row['learning_class_id'] for row in rows}, status=Enrollment.Status.ACTIVE,
+    ).order_by().values('learning_class_id').annotate(total=Count('pk')).values_list('learning_class_id', 'total'))
+    stats = {row['task_id']: row for row in PreviewRecord.objects.filter(
+        task_id__in={row['id'] for row in rows},
+    ).order_by().values('task_id').annotate(
+        started=Count('pk'), completed=Count('pk', filter=Q(status=PreviewRecord.Status.COMPLETED)),
+        questions=Count('pk', filter=~Q(question='')), progress_sum=Sum('progress'),
+    )}
+    for row in rows:
+        counts = stats.get(row['id'], {})
+        size = sizes.get(row['learning_class_id'], 0)
+        row.update(student_count=size, started_count=counts.get('started', 0),
+                   completed_count=counts.get('completed', 0), question_count=counts.get('questions', 0),
+                   average_progress=counts.get('progress_sum', 0) / size if size else 0.0)
+
+
+def task_detail(request, task):
+    data = PreviewTaskSerializer(task, context={'request': request}).data
+    attach_statistics([data])
+    return data
 
 
 def locked_task(user, task_id):
@@ -175,8 +166,11 @@ class PreviewTaskListView(APIView):
             request, queryset, ManagerPreviewTaskSerializer if grouped else PreviewTaskSerializer,
             serializer_context={'request': request},
         )
-        if grouped and response.status_code == 200:
-            attach_publications(response.data['data']['items'], request.user)
+        if response.status_code == 200:
+            items = response.data['data']['items']
+            if grouped:
+                attach_publications(items, request.user)
+            attach_statistics(items)
         return response
 
     def post(self, request):
@@ -204,7 +198,7 @@ class PreviewTaskDetailView(APIView):
         task = preview_task_queryset(request.user).filter(pk=task_id).first()
         if not task:
             return error(request, 'not_found', '预习任务不存在', status=404)
-        return success(request, PreviewTaskSerializer(task, context={'request': request}).data)
+        return success(request, task_detail(request, task))
 
     @transaction.atomic
     def patch(self, request, task_id):
@@ -221,7 +215,7 @@ class PreviewTaskDetailView(APIView):
         save_task_publications(serializer=serializer, teacher=request.user)
         task = preview_task_queryset(request.user).get(pk=task.pk)
         return success(
-            request, PreviewTaskSerializer(task, context={'request': request}).data,
+            request, task_detail(request, task),
             '预习任务已更新',
         )
 

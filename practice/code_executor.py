@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import uuid
+from pathlib import Path
 
 from django.conf import settings
 from core.resource_locks import ResourceBusy, single_process_group_slot
@@ -89,9 +90,20 @@ def _docker_command():
     return resolved
 
 
-def _execute_python_cases_unlocked(*, source, cases):
-    if not getattr(settings, 'CODE_EXECUTOR_ENABLED', True):
+def check_judge_capacity():
+    if not settings.CODE_EXECUTOR_ENABLED:
         raise SandboxUnavailable('编程题判题环境未启用')
+    try:
+        for line in Path('/proc/meminfo').read_text(encoding='ascii').splitlines():
+            if line.startswith('MemAvailable:') and int(line.split()[1]) < 200 * 1024:
+                raise CodeExecutorBusy('服务器可用内存不足，请稍后重试')
+    except OSError:
+        # Local development on non-Linux platforms still uses Docker limits.
+        pass
+
+
+def _execute_python_cases_unlocked(*, source, cases):
+    check_judge_capacity()
     if not isinstance(source, str) or not source.strip():
         raise CodeExecutionError('请提交 Python 代码')
     if len(source) > getattr(settings, 'CODE_EXECUTOR_MAX_SOURCE_CHARS', 20000):
@@ -147,7 +159,7 @@ def _execute_python_cases_unlocked(*, source, cases):
 
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()
-        if 'docker daemon' in detail.lower() or 'pipe' in detail.lower():
+        if completed.returncode in (125, 126, 127) or 'docker daemon' in detail.lower() or 'pipe' in detail.lower():
             raise SandboxUnavailable('Docker 未启动，编程题判题环境不可用')
         if completed.returncode == 137:
             raise CodeExecutionError(f'程序内存超出限制（{memory_limit}）或被强制终止，请检查是否存在大数据死循环')
@@ -189,4 +201,7 @@ def execute_python_cases(*, source, cases):
 
 
 def execute_python(*, source, stdin):
+    from .models import JudgeJob
+    if JudgeJob.objects.filter(state__in=['queued', 'running']).exists():
+        raise CodeExecutorBusy('服务器正在处理正式提交，请先用浏览器试运行或稍后重试')
     return execute_python_cases(source=source, cases=[{'input': stdin}])[0]

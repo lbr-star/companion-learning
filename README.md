@@ -53,7 +53,7 @@ Set-Location ..
 
 行为关联中心位于 `/behavior-events/`。历史业务记录不会在迁移时自动写入行为表；先运行 `python manage.py backfill_behavior_events` 预览数量，确认数据库备份后再运行 `python manage.py backfill_behavior_events --apply`。命令使用幂等键，重复执行不会重复创建事件，也不会修改原业务记录。
 
-编程题判题需要 Docker Desktop 与官方 `python:3.12-alpine` 镜像。执行容器默认禁网、只读、无额外权限，限制为 0.5 CPU、64 MB 内存、64 个进程和 5 秒超时；同一应用进程最多运行一个判题容器。沙箱不可用时接口返回 503，不会在 Django 主机进程中执行学生代码。
+网页端练习和闯关默认使用浏览器 Pyodide 试运行。含编程题的正式提交进入数据库队列，可查询位置和判分进度。教师试运行、学生选用服务器试运行和正式判分都在 Docker 内完成，单机跨进程限制同时运行一个判题容器。默认 `python:3.12-alpine` 镜像仅提供基础 Python，默认限制 0.5 CPU、64 MB 内存、64 个进程和 8 秒超时。数据分析课程可使用 [NLP 判题镜像](deploy/nlp-judge.Dockerfile)，部署和回滚步骤见[编程题联调](docs/编程题联调.md)。
 
 学生批量导入支持 `.csv` 和 `.xlsx`。表头可使用 `username/用户名`、`display_name/姓名`、`student_number/学号`、`password/初始密码`；确认前必须通过预览校验，单次最多 500 行、2 MB。
 

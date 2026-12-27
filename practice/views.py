@@ -11,6 +11,7 @@ from classes.models import Enrollment
 from core.api import error, success
 from core.pagination import paginated_response
 from .code_executor import CodeExecutionError, execute_python
+from .judge_queue import enqueue
 from .models import Attempt, Practice, Question
 from .selectors import manageable_practices, visible_practices
 from .serializers import (
@@ -271,6 +272,8 @@ class PracticeSubmitView(APIView):
         serializer = AttemptSubmitSerializer(data=request.data)
         if not serializer.is_valid():
             return invalid(request, serializer)
+        if 'judge_token' in request.data:
+            return enqueue(request, practice, practice.questions, serializer.validated_data['answers'])
         try:
             attempt = grade_attempt(
                 practice=practice, student=request.user,

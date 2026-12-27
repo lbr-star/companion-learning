@@ -81,6 +81,8 @@ def main():
     parser.add_argument('--duration-seconds', type=float, default=900)
     parser.add_argument('--username-prefix', default='cap')
     parser.add_argument('--ai-burst', type=int, default=0)
+    parser.add_argument('--classroom', action='store_true',
+                        help='Rotate all students across readers, include preview tasks and spread 40 submissions over 12s')
     args = parser.parse_args()
 
     sessions = []
@@ -122,6 +124,8 @@ def main():
     question_id = questions[0]['id']
 
     reads = []
+    student_preview = []
+    teacher_preview = []
     read_errors = []
     stop_at = time.monotonic() + args.duration_seconds
     read_paths = (
@@ -129,24 +133,47 @@ def main():
         '/api/v1/attendance/sessions/', '/api/v1/analytics/overview/',
     )
 
-    def read_worker(item):
-        _index, session = item
+    if args.classroom:
+        read_paths += ('/api/v1/auth/me/', '/api/v1/courses/', '/api/v1/prestudy/tasks/')
+        teacher = Session(args.base_url)
+        assert teacher.login(f'{args.username_prefix}_teacher', args.password)[0] == 200
+
+        def teacher_reads():
+            while time.monotonic() < stop_at:
+                status, _, latency = teacher.request('GET', '/api/v1/prestudy/tasks/?grouped=1&page_size=100')
+                reads.append(latency)
+                teacher_preview.append(latency)
+                if status != 200:
+                    read_errors.append(status)
+                time.sleep(2)
+        threading.Thread(target=teacher_reads, daemon=True).start()
+
+    def read_worker(index):
+        pool_sessions = sessions[index::args.active_users] if args.classroom else [sessions[index]]
+        turn = 0
         while time.monotonic() < stop_at:
-            status, _body, latency = session.request('GET', random.choice(read_paths))
+            session = pool_sessions[turn % len(pool_sessions)][1]
+            turn += 1
+            path = random.choice(read_paths)
+            status, _body, latency = session.request('GET', path)
+            if path == '/api/v1/prestudy/tasks/':
+                student_preview.append(latency)
             reads.append(latency)
             if status != 200:
                 read_errors.append(status)
-            time.sleep(random.uniform(0.5, 1.5))
+            time.sleep(random.uniform(1.5, 2.5) if args.classroom else random.uniform(0.5, 1.5))
 
     active_sessions = sessions[:min(args.active_users, len(sessions))]
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(active_sessions)) as pool:
-        list(pool.map(read_worker, active_sessions))
+        list(pool.map(read_worker, range(len(active_sessions))))
 
     writes = []
     write_errors = []
 
     def burst_worker(item):
         _index, session = item
+        if args.classroom:
+            time.sleep((_index - 1) * 0.3)
         operations = (
             ('POST', f"/api/v1/attendance/sessions/{attendance_data['id']}/check-in/", {}),
             ('POST', f"/api/v1/practices/{practice_data['id']}/submit/", {
@@ -162,8 +189,10 @@ def main():
             if status != 200:
                 write_errors.append((status, body.get('error', {}).get('code', 'unknown')))
 
+    burst_start = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.students) as pool:
         list(pool.map(burst_worker, sessions))
+    burst_seconds = time.monotonic() - burst_start
 
     ai_results = []
     ai_health_status = None
@@ -205,6 +234,9 @@ def main():
     total_errors = len(read_errors) + len(write_errors)
     report = {
         'logged_in': len(sessions),
+        'burst_seconds': round(burst_seconds, 2),
+        'student_preview_p95_ms': round(percentile(student_preview, 0.95), 1),
+        'teacher_preview_p95_ms': round(percentile(teacher_preview, 0.95), 1),
         'read_requests': len(reads),
         'read_p95_ms': round(percentile(reads, 0.95), 1),
         'write_requests': len(writes),

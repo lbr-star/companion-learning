@@ -15,6 +15,7 @@ from classes.models import Enrollment
 from core.api import error, success
 from core.pagination import paginated_response
 from practice.code_executor import CodeExecutionError, CodeExecutorBusy, SandboxUnavailable, execute_python
+from practice.judge_queue import enqueue
 from .imports import (
     build_markdown_template_text, build_xlsx_template_bytes,
     create_challenges_from_import, parse_challenge_file, validate_challenge_draft,
@@ -496,6 +497,12 @@ class ChallengeSubmitView(APIView):
         serializer = ChallengeSubmitSerializer(data=request.data)
         if not serializer.is_valid():
             return invalid(request, serializer)
+        if 'judge_token' in request.data:
+            if campaign.status != ChallengeCampaign.Status.PUBLISHED or not level_is_unlocked(
+                campaign=campaign, level=level, student=request.user,
+            ):
+                return error(request, 'challenge_unavailable', '关卡未开放或尚未解锁', status=409)
+            return enqueue(request, campaign, level.active_questions, serializer.validated_data['answers'], level.pk)
         try:
             attempt = submit_challenge(
                 campaign=campaign, level=level, student=request.user, answers=serializer.validated_data['answers'],

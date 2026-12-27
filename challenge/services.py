@@ -93,12 +93,14 @@ def _award_badges(campaign, student, *, attempt):
         )
 
 
-def submit_challenge(*, campaign, level, student, answers):
+def submit_challenge(*, campaign, level, student, answers, job=None):
     if campaign.archived_at or campaign.status != ChallengeCampaign.Status.PUBLISHED:
         raise ValueError('闯关活动当前不可挑战')
     if not level_is_unlocked(campaign=campaign, level=level, student=student):
         raise ValueError('请先完成前置关卡')
     questions = list(level.active_questions.order_by('order', 'id'))
+    if job:
+        job.check_revision(questions)
     normalized_answers, details, score, total_score, percentage = grade_question_set(
         questions=questions, answers=answers,
     )
@@ -154,4 +156,6 @@ def submit_challenge(*, campaign, level, student, answers):
                           'percentage': str(attempt.percentage)},
                 award_date=timezone.localdate(attempt.submitted_at),
             )
+        if job:
+            job.complete(attempt)
         return attempt

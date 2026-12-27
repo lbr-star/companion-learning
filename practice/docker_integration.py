@@ -1,13 +1,16 @@
 """Opt-in smoke tests with a real judge image: manage.py test practice.docker_integration."""
 from decimal import Decimal
+from time import monotonic, sleep
+from uuid import uuid4
 
 from django.conf import settings
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from challenge import tests as challenge_fixtures
 from challenge.models import ChallengeAttempt
 from practice import tests as practice_fixtures
-from practice.models import Attempt
+from practice.models import Attempt, Question
+from practice.judge_queue import drain
 
 
 class ProgrammingDockerTests(TestCase):
@@ -76,7 +79,13 @@ class ProgrammingDockerTests(TestCase):
             self.assertEqual(output['error_line'], line)
         self.assertFalse(attempts.objects.exists())
         for source, expected, score in ((partial, trial, 50), (correct, verified, 100)):
-            result = self.api('post', base + 'submit/', {'answers': {str(qid): source}})
+            token = str(uuid4())
+            queued = self.client.post(base + 'submit/', {
+                'answers': {str(qid): source}, 'judge_token': token,
+            }, content_type='application/json')
+            self.assertEqual(queued.status_code, 202, queued.content[:500])
+            drain()
+            result = self.api('get', f'/api/v1/programming/jobs/{token}/')['attempt']
             detail = result['result_details'][0]
             self.assertEqual(detail['passed_tests'], expected['passed_tests'])
             self.assertEqual(Decimal(detail['awarded']), score)
@@ -84,3 +93,30 @@ class ProgrammingDockerTests(TestCase):
             self.assertEqual(result['passed'], score == 100)
             self.assertEqual(detail['test_results'][1], {'index': 2, 'hidden': True, 'passed': score == 100})
         self.assertEqual(attempts.objects.count(), 2)
+
+
+class BackgroundJudgeTests(TransactionTestCase):
+    def test_worker_completes_without_polling_or_resubmission(self):
+        fixture = practice_fixtures.PracticeLifecycleApiTests()
+        fixture.client = self.client
+        fixture.setUp()
+        pk = fixture.create_practice()
+        question = Question.objects.create(
+            practice_id=pk, question_type='programming', prompt='输出和', programming_language='python',
+            test_cases=[{'input': '1 2', 'expected_output': '3', 'is_hidden': True}],
+        )
+        fixture.publish_practice(pk)
+        self.client.force_login(fixture.student)
+        token = str(uuid4())
+        response = self.client.post(f'/api/v1/practices/{pk}/submit/', {
+            'answers': {str(question.pk): 'print(sum(map(int, input().split())))'},
+            'judge_token': token,
+        }, content_type='application/json')
+        self.assertEqual(response.status_code, 202, response.content)
+        deadline = monotonic() + settings.CODE_EXECUTOR_TOTAL_TIMEOUT + 8
+        while monotonic() < deadline and not Attempt.objects.filter(practice_id=pk).exists():
+            sleep(0.25)
+        status = self.client.get(f'/api/v1/programming/jobs/{token}/').json()['data']
+        self.assertEqual(status['state'], 'done', status)
+        self.assertTrue(status['attempt']['passed'])
+        self.assertEqual(Attempt.objects.filter(practice_id=pk).count(), 1)

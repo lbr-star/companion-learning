@@ -94,6 +94,10 @@ class PreviewLifecycleApiTests(TestCase):
         data = self.client.get(base + '?grouped=1&page_size=1').json()['data']
         self.assertEqual(data['count'], 1)
         rows = data['items'][0]['publications']
+        self.assertEqual([(p['student_count'], p['average_progress']) for p in rows], [(1, 0), (1, 100)])
+        self.assertEqual(data['items'][0]['average_progress'], 0)
+        detail = self.client.get(base + f'{second.pk}/').json()['data']
+        self.assertEqual((detail['completed_count'], detail['average_progress']), (1, 100))
         self.assertEqual([(p['learning_class_id'], p['completed_count']) for p in rows],
                          [(self.learning_class.pk, 0), (group.pk, 1)])
         for task, count in ((first, 0), (second, 1)):

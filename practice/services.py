@@ -240,8 +240,10 @@ def grade_question_set(*, questions, answers):
     return normalized_answers, details, score, total_score, percentage
 
 
-def grade_attempt(*, practice, student, answers):
+def grade_attempt(*, practice, student, answers, job=None):
     questions = list(practice.questions.order_by('order', 'id'))
+    if job:
+        job.check_revision(questions)
     normalized_answers, details, score, total_score, percentage = grade_question_set(
         questions=questions, answers=answers,
     )
@@ -249,8 +251,14 @@ def grade_attempt(*, practice, student, answers):
         current_practice = Practice.objects.select_for_update().get(pk=practice.pk)
         if current_practice.status != Practice.Status.PUBLISHED:
             raise ValueError('练习当前不可作答')
-        if current_practice.due_at and current_practice.due_at <= timezone.now():
+        submitted = job.created_at if job else timezone.now()
+        if current_practice.due_at and current_practice.due_at <= submitted:
             raise ValueError('练习已超过截止时间')
+        if job:
+            from .selectors import visible_practices
+            if not visible_practices(student).filter(pk=practice.pk).exists():
+                raise ValueError('当前已不属于该班级')
+            job.check_revision(current_practice.questions.order_by('order', 'id').only('id', 'updated_at'))
         previous_attempts = Attempt.objects.select_for_update().filter(
             practice=current_practice, student=student,
         )
@@ -282,6 +290,8 @@ def grade_attempt(*, practice, student, answers):
                           'percentage': str(attempt.percentage)},
                 award_date=timezone.localdate(attempt.submitted_at),
             )
+        if job:
+            job.complete(attempt)
         return attempt
 
 

@@ -1,6 +1,7 @@
 import json
 from io import BytesIO
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -11,6 +12,7 @@ from accounts.models import AccountProfile
 from classes.models import Enrollment, LearningClass
 from courses.models import Course, CourseClass, CourseSection, CourseTask, KnowledgePoint
 from practice.code_executor import CodeExecutionError
+from practice.judge_queue import drain
 from .models import ChallengeAttempt, ChallengeBadgeAward, ChallengeCampaign, ChallengeLevel, ChallengeQuestion
 
 
@@ -437,6 +439,33 @@ class ChallengeLifecycleApiTests(TestCase):
         visible, hidden = correct.json()['data']['result_details'][0]['test_results']
         self.assertEqual(visible['actual_output'], '6')
         self.assertEqual(hidden, {'index': 2, 'hidden': True, 'passed': True})
+
+    @patch('practice.services.execute_python_cases')
+    def test_queue_hides_cases_and_rejects_changed_questions(self, run):
+        campaign = self.create_campaign()
+        level, question = self.add_level(campaign, 1)
+        ChallengeQuestion.objects.filter(pk=question).update(
+            question_type='programming', programming_language='python',
+            test_cases=[{'input': 'secret', 'expected_output': '6', 'is_hidden': True}],
+        )
+        self.client.force_login(self.student)
+        path = f'/api/v1/challenges/{campaign}/levels/{level}/submit/'
+        data = {'answers': {str(question): 'print(6)'}, 'judge_token': str(uuid4())}
+        self.assertEqual(self.post(path, data).status_code, 202)
+        run.return_value = [{'stdout': '6', 'stderr': ''}]
+        drain()
+        receipt = self.post(path, data).json()['data']
+        self.assertTrue(receipt['attempt']['passed'])
+        self.assertNotIn('secret', str(receipt))
+        self.assertEqual(ChallengeAttempt.objects.count(), 1)
+        data['judge_token'] = str(uuid4())
+        self.assertEqual(self.post(path, data).status_code, 202)
+        ChallengeQuestion.objects.filter(pk=question).update(is_active=False)
+        drain()
+        status = self.client.get('/api/v1/programming/jobs/' + data['judge_token'] + '/')
+        self.assertEqual(status.json()['data']['state'], 'failed')
+        self.assertEqual(ChallengeAttempt.objects.count(), 1)
+        run.assert_called_once()
 
     def test_teacher_dashboard_and_streamed_export_include_unstarted_students(self):
         campaign_id = self.create_campaign()

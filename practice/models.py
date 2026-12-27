@@ -8,6 +8,34 @@ from classes.models import LearningClass
 from courses.models import Course, KnowledgePoint
 
 
+class JudgeJob(models.Model):
+    """Short-lived receipt. Grades remain in the normal attempt tables."""
+    token = models.UUIDField(unique=True)
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    target_id = models.PositiveBigIntegerField()
+    level_id = models.PositiveBigIntegerField(null=True)  # null for practice
+    answers = models.JSONField(default=dict)
+    revision = models.JSONField()
+    state = models.CharField(max_length=10, default='queued')
+    attempt_id = models.PositiveBigIntegerField(null=True)
+    error = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['state', 'id'], name='judge_fifo')]
+
+    def check_revision(self, questions):
+        if self.revision != [[q.pk, q.updated_at.isoformat()] for q in questions]:
+            raise ValueError('排队期间题目已更新，请重新打开后作答')
+
+    def complete(self, attempt):
+        # Commit the receipt and the attempt atomically, including after a worker restart.
+        if not JudgeJob.objects.filter(pk=self.pk, state='running').update(
+            state='done', answers={}, attempt_id=attempt.pk,
+        ):
+            raise ValueError('提交状态已变更，请查看作答记录')
+
+
 class Practice(models.Model):
     class Status(models.TextChoices):
         DRAFT = 'draft', '草稿'
