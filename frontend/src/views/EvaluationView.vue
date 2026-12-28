@@ -65,6 +65,7 @@ const METRIC_OPTIONS: Array<{ key: string; label: string }> = [
   { key: 'homework_score', label: '作业得分' },
   { key: 'practice_participation', label: '练习参与率' },
   { key: 'practice_score', label: '练习得分' },
+  { key: 'challenge_score', label: '闯关得分（最佳记录）' },
   { key: 'progress', label: '练习进步度' },
   { key: 'attendance_rate', label: '出勤率' },
 ]
@@ -957,6 +958,7 @@ onMounted(initialize)
               {{ metric.label }}
             </label>
           </div>
+          <small>同一维度内所选指标等权计算。需要单独设置闯关占比时，可添加维度并只勾选闯关得分。</small>
         </div>
       </div>
       <div class="actions"><button class="button primary" :disabled="saving">{{ editingCycleId ? '保存修改' : '创建周期' }}</button><button class="button ghost" type="button" @click="showCycleForm = false; editingCycleId = null">取消</button></div>

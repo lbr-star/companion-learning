@@ -5,7 +5,10 @@ from django.db import transaction
 from django.utils import timezone
 
 from attendance.models import AttendanceRecord, AttendanceSession
+from challenge.models import ChallengeAttempt, ChallengeCampaign
+from challenge.selectors import best_attempts
 from classes.models import Enrollment
+from django.db.models import Q
 from homework.models import Assignment, Submission
 from practice.models import Attempt, Practice
 from prestudy.models import PreviewRecord, PreviewTask
@@ -35,6 +38,7 @@ VALID_METRICS = frozenset({
     'preview_progress', 'preview_completion',
     'homework_completion', 'homework_score',
     'practice_participation', 'practice_score',
+    'challenge_score',
     'progress', 'attendance_rate',
 })
 
@@ -408,6 +412,17 @@ def learning_metrics(cycle, student_ids):
     ).values('student_id', 'practice_id', 'percentage', 'attempt_number', 'submitted_at'):
         attempts_by_student[row['student_id']].append(row)
 
+    challenge_by_student = defaultdict(list)
+    challenge_attempts = ChallengeAttempt.objects.filter(
+        publication__course=cycle.course, publication__created_at__range=date_range,
+        student_id__in=student_ids,
+    ).filter(
+        Q(class_at_submission=cycle.learning_class)
+        | Q(class_at_submission__isnull=True, publication__learning_class=cycle.learning_class)
+    )
+    for row in best_attempts(challenge_attempts).values('student_id', 'percentage'):
+        challenge_by_student[row['student_id']].append(row['percentage'])
+
     sessions = AttendanceSession.objects.filter(
         course=cycle.course, learning_class=cycle.learning_class,
         starts_at__range=date_range,
@@ -425,6 +440,9 @@ def learning_metrics(cycle, student_ids):
 
     for student_id in student_ids:
         metrics = result[student_id]
+        scores = challenge_by_student[student_id]
+        if scores:
+            metrics['challenge_score'] = q2(sum(scores, Decimal('0')) / len(scores))
         preview = preview_by_student[student_id]
         if preview_count:
             metrics['preview_progress'] = q2(
@@ -559,21 +577,30 @@ def learning_data_availability(cycle):
     }
 
 
-def data_sufficiency(cycle, metrics):
+def data_sufficiency(cycle, metrics, dimensions=None):
     """Per-module coverage report. The sufficiency decision keeps the original
     threshold (at least two representative metrics present) so existing cycles
     behave exactly as before; the module breakdown only powers explicit gaps.
     A module counts as covered only when its representative metric reflects real
     engagement, so configured-but-untouched homework/practice surface as gaps."""
     availability = learning_data_availability(cycle)
+    dimensions = dimensions if dimensions is not None else cycle.dimensions.filter(is_active=True)
+    challenge_bound = any('challenge_score' in resolve_dimension_binding(dim) for dim in dimensions)
+    representatives = dict(MODULE_REPRESENTATIVE)
+    if challenge_bound:
+        availability['闯关'] = ChallengeCampaign.objects.filter(
+            course=cycle.course, learning_class=cycle.learning_class,
+            created_at__range=(cycle.starts_at, cycle.ends_at),
+        ).exists()
+        representatives['闯关'] = 'challenge_score'
     expected = [module for module, available in availability.items() if available]
     covered = [
         module for module in expected
-        if metrics.get(MODULE_REPRESENTATIVE[module]) is not None
+        if metrics.get(representatives[module]) is not None
     ]
     missing = [module for module in expected if module not in covered]
     representative_present = sum(
-        1 for key in MODULE_REPRESENTATIVE.values() if metrics.get(key) is not None
+        1 for key in representatives.values() if metrics.get(key) is not None
     )
     sufficient = representative_present >= 2
     return {
@@ -593,7 +620,7 @@ def generate_ai_drafts(*, cycle, evaluator, students):
     generated = []
     for student in students:
         metrics = metrics_map[student.id]
-        sufficiency = data_sufficiency(cycle, metrics)
+        sufficiency = data_sufficiency(cycle, metrics, dimensions)
         sufficient = sufficiency['sufficient']
         scores = score_ai_dimensions(dimensions, metrics) if sufficient else []
         normalized_scores = [

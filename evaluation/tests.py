@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 from accounts.models import AccountProfile
 from ai.providers import CompletionResult, ProviderError
 from attendance.models import AttendanceRecord, AttendanceSession
+from challenge.models import ChallengeAttempt, ChallengeCampaign, ChallengeLevel
 from classes.models import Enrollment, LearningClass
 from core.export_utils import safe_row
 from courses.models import Course, CourseClass
@@ -560,6 +561,26 @@ class AIScoringRuleTests(TestCase):
                 percentage=Decimal(str(percentage)),
             )
         return practice
+
+    def test_challenge_metric_uses_best_per_level_and_class_scope(self):
+        campaign = ChallengeCampaign.objects.create(
+            course=self.course, learning_class=self.learning_class, title='闯关',
+            created_by=self.teacher, status='published',
+        )
+        levels = [ChallengeLevel.objects.create(campaign=campaign, title=str(i), order=i) for i in (1, 2)]
+        for level, number, score in [(levels[0], 1, 90), (levels[0], 2, 20), (levels[1], 1, 50)]:
+            ChallengeAttempt.objects.create(
+                publication=campaign, class_at_submission=self.learning_class, level=level,
+                student=self.student, attempt_number=number, score=score, total_score=100, percentage=score,
+            )
+        metrics = learning_metrics(self.cycle, [self.student.pk])[self.student.pk]
+        self.assertEqual(metrics['challenge_score'], Decimal('70.00'))
+        dimension = EvaluationCycleDimension.objects.create(
+            cycle=self.cycle, name='闯关成绩', weight=Decimal('20'),
+            max_score=Decimal('100'), metric_binding={'challenge_score': '1.00'},
+        )
+        self.assertEqual(score_ai_dimensions([dimension], metrics)[0]['score'], Decimal('70.00'))
+        self.assertNotIn('challenge_score', learning_metrics(self.cycle, [-1])[-1])
 
     def test_practice_policy_and_daily_cap_control_score(self):
         self._make_practice_with_attempts([40, 90, 60])
