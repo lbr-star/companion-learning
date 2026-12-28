@@ -35,3 +35,6 @@ deploy/nlp-judge-nltk/*/*.zip
 .obsidian/
 .DS_Store
 Thumbs.db
+
+# 仅保留在本地的运维安全审计报告
+docs/安全与稳定性审计-*.md
